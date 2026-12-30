@@ -1,0 +1,14 @@
+{
+  "attribute": 0,
+  "attribute2": 0,
+  "category": "gd",
+  "contentId": "IV0000-PPSA09999_00-PADCHAT0000000",
+  "titleId": "PPSA09999",
+  "titleName": "PadChat",
+  "version": "01.00",
+  "requiredSystemSoftwareVersion": "01.000.000",
+  "localizedParams": {
+    "defaultLanguage": "en-US",
+    "en-US": { "titleName": "PadChat" }
+  }
+}

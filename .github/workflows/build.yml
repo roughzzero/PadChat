@@ -1,0 +1,28 @@
+name: Build PadChat
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install PS5 SDK with libraries
+        run: |
+          sudo apt-get update && sudo apt-get install -y clang-18 lld-18 pkg-config
+          wget -q https://github.com/ps5-payload-dev/pacbrew-repo/releases/download/v0.41.1/ps5-payload-dev.tar.gz
+          echo "e811bc2e4676c5bb7f80a8fe928d2985dce599996a5ca6b54da3e72699287887  ps5-payload-dev.tar.gz" | sha256sum --check
+          sudo tar --no-same-owner -xzf ps5-payload-dev.tar.gz -C /
+      - name: Build
+        run: make PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
+      - name: Assemble homebrew folder
+        run: |
+          mkdir -p out/PadChat
+          cp -r pkg/assets pkg/sce_sys out/PadChat/
+          cp pkg/eboot.bin out/PadChat/eboot.elf
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PadChat
+          path: out
+          if-no-files-found: error
