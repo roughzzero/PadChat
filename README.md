@@ -51,10 +51,10 @@ Download **PPSA09999.ffpfsc** from the latest GitHub Release.
 | ○ Circle | Back |
 | △ Triangle | Open keyboard |
 
-## Screenshots
+## Screenshot
 
 <p align="center">
-  <i>Screenshots coming soon.</i>
+  <img src="padchat_preview.png">
 </p>
 
 ## Disclaimer
