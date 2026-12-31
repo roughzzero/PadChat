@@ -4,7 +4,7 @@
   <img src="pkg/sce_sys/icon0.png" width="150" alt="PadChat">
 </p>
 
-<h3 align="center">Discord-inspired messaging client for jailbroken PlayStation 5 consoles.</h3>
+<h3 align="center">Unofficial Discord client for jailbroken PlayStation 5 consoles.</h3>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Platform-PS5-003791?style=for-the-badge&logo=playstation&logoColor=white">
