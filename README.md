@@ -47,14 +47,14 @@
 
 ## 📦 Install
 
-**You need:** a jailbroken PS5, the homebrew launcher (websrv) and FTP access.
+**You need:** a jailbroken PS5, [ShadowMountPlus](https://github.com/drakmor/ShadowMountPlus) and FTP access (or a USB drive).
 
-1. Get the `PadChat` folder (see [Build from source](#-build-from-source)).
-2. Copy it to `/data/homebrew/` over FTP.
-3. Launch **PadChat** from the homebrew launcher.
+1. Download **`PPSA09999.ffpfsc`** from the [latest release](https://github.com/roughzzero/PadChat/releases/latest).
+2. Copy it to `/data/homebrew/` on your PS5.
+3. Run ShadowMountPlus. PadChat appears on your home screen.
 
-[Releases](https://github.com/roughzzero/PadChat/releases) also include a
-`.ffpfsc` package, if you prefer to mount that the way you usually do.
+To update, replace the old `.ffpfsc` with the new one. Keep the name
+`PPSA09999.ffpfsc` and only one copy of it.
 
 ## 🔑 First login
 
