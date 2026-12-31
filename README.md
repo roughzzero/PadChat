@@ -27,8 +27,8 @@
 
 | | |
 |---|---|
-| 💬 **Chat** | Direct messages and server text channels, replies, link cards |
-| 🖼️ **Pictures** | User and server pictures, with a toggle for user pictures |
+| 💬 **Chat** | Direct messages and server text channels, replies, link cards, older history |
+| 🖼️ **Pictures** | Images in chat, plus user and server pictures (toggle for user pictures) |
 | 📱 **Easy login** | Scan a QR code and paste your token from your phone |
 | ⌨️ **PS5 keyboard** | Type with the console's own on-screen keyboard |
 | 🎨 **Custom themes** | Create them on the console or in a text file |
@@ -75,7 +75,7 @@
 
 | Button | Action |
 |---|---|
-| 🕹️ D-pad / left stick | Move, switch column, select a message |
+| 🕹️ D-pad / left stick | Move, switch column, select a message (Up at the top loads older ones) |
 | ✖️ Cross | Open / type |
 | ⭕ Circle | Back |
 | 🔺 Triangle | Type a message |
@@ -128,8 +128,9 @@ This creates `pkg/eboot.bin`. The workflow file
 
 ## 🚧 Known limits
 
-- No live updates: press Square to refresh
-- No emoji, inline images or member list
+- No true live updates: the open chat refreshes every 5 seconds (Square
+  refreshes right away); the channel list doesn't
+- No emoji or member list; GIFs show as a still picture
 - Group chats don't show their custom icon
 - Channels you can't access still appear in the list
 

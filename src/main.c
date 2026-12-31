@@ -39,11 +39,15 @@
 
 typedef struct { char id[24], name[128], icon[48]; } Guild;
 typedef struct { char id[24], name[128], avatar[48], user[24], username[64]; int category, pos; unsigned long long last; } Channel;
-typedef struct { char id[24], author[128], uid[24], avatar[48], reply[200], eprov[64], etitle[200], edesc[320], text[4096]; long long when; } Msg;
+#define MAX_PICS 4
+typedef struct { char url[600]; int w, h; } Pic; /* w, h: size on screen */
+typedef struct { char id[24], author[128], uid[24], avatar[48], reply[200], eprov[64], etitle[200], edesc[320], text[4096]; long long when;
+                 Pic pic[MAX_PICS]; int npics, height /* cached layout, 0 = not measured */; } Msg;
 
 #define MAX_GUILDS 200
 #define MAX_CHANNELS 500
-#define MAX_MSGS 50
+#define PAGE_MSGS 50   /* per request */
+#define MAX_MSGS 500   /* kept while reading back */
 static Guild g_guilds[MAX_GUILDS];         static int g_guild_count;
 static Channel g_channels[MAX_CHANNELS];   static int g_channel_count;
 static Msg g_msgs[MAX_MSGS];               static int g_msg_count;
@@ -190,13 +194,44 @@ static void add_text(Msg *m, const char *s, const J *mentions) {
 static long long to_min(int y, int m, int d, int hh, int mm);
 static int g_msg_sel = -1; /* -1: none selected */
 static char g_reply_id[24], g_reply_name[128];
-static void load_messages(void) {
-    char path[128];
-    snprintf(path, sizeof path, "/channels/%s/messages?limit=%d", g_open_id, MAX_MSGS);
-    g_msg_count = 0; g_scroll = 0; g_msg_sel = -1;
-    J *a = api(path, NULL);
-    for (J *o = a ? a->child : NULL; o && g_msg_count < MAX_MSGS; o = o->next) {
-        Msg *m = &g_msgs[g_msg_count++];
+#define REFRESH_MS 5000
+static unsigned g_msg_gen;     /* bumped by every full load, so older replies are dropped */
+static Uint32 g_refresh_at;    /* when the next automatic refresh is due */
+static int g_load_failed;
+static int g_has_older, g_want_older;
+#define MEDIA_PROXY ".discordapp.net/"
+/* Adds an inline picture from an attachment or image embed; 0 if it can't be shown. */
+static int add_pic(Msg *m, const J *o) {
+    const char *u = j_s(o, "proxy_url");
+    int w = atoi(j_s(o, "width")), h = atoi(j_s(o, "height"));
+    const char *host = strncmp(u, "https://", 8) ? NULL : strstr(u + 8, MEDIA_PROXY);
+    if (m->npics >= MAX_PICS || w <= 0 || h <= 0 || !host || host > strchr(u + 8, '/') || strlen(u) > 520) return 0;
+    Pic *p = &m->pic[m->npics++];
+    snprintf(p->url, sizeof p->url, "%s", u); /* sized and made PNG in fit_pics */
+    p->w = w; p->h = h;
+    return 1;
+}
+/* One picture is shown large, several as a two-column grid. */
+static void fit_pics(Msg *m) {
+    int mw = m->npics > 1 ? 260 : 520, mh = m->npics > 1 ? 200 : 320;
+    for (int i = 0; i < m->npics; i++) {
+        Pic *p = &m->pic[i];
+        double k = 1, kw = (double)mw / p->w, kh = (double)mh / p->h;
+        if (kw < k) k = kw;
+        if (kh < k) k = kh;
+        p->w = (int)(p->w * k); p->h = (int)(p->h * k);
+        if (p->w < 1) p->w = 1;
+        if (p->h < 1) p->h = 1;
+        size_t n = strlen(p->url);
+        const char *sep = p->url[n - 1] == '?' || p->url[n - 1] == '&' ? "" : strchr(p->url, '?') ? "&" : "?";
+        snprintf(p->url + n, sizeof p->url - n, "%sformat=png&width=%d&height=%d", sep, p->w, p->h);
+    }
+}
+/* Discord sends newest first; out[] ends up oldest first. */
+static int parse_page(Msg *out, const J *a) {
+    int count = 0;
+    for (J *o = a ? a->child : NULL; o && count < PAGE_MSGS; o = o->next) {
+        Msg *m = &out[count++];
         memset(m, 0, sizeof *m);
         J *u = j_get(o, "author");
         COPY(m->id, j_s(o, "id")); COPY(m->author, display_name(u)); COPY(m->uid, j_s(u, "id")); COPY(m->avatar, j_s(u, "avatar"));
@@ -211,12 +246,65 @@ static void load_messages(void) {
         add_text(m, j_s(o, "content"), j_get(o, "mentions"));
         J *att = j_get(o, "attachments");
         for (J *f = att ? att->child : NULL; f; f = f->next) {
+            if (!strncmp(j_s(f, "content_type"), "image/", 6) && add_pic(m, f)) continue;
             add_text(m, m->text[0] ? "\n[file] " : "[file] ", NULL); add_text(m, j_s(f, "filename"), NULL);
         }
-        if (!m->text[0] && !m->etitle[0]) add_text(m, "[embed, sticker or system message]", NULL);
+        for (J *x = em ? em->child : NULL; x; x = x->next) /* links that are just a picture */
+            if (!strcmp(j_s(x, "type"), "image")) add_pic(m, j_get(x, "thumbnail"));
+        fit_pics(m);
+        if (!m->text[0] && !m->etitle[0] && !m->npics) add_text(m, "[embed, sticker or system message]", NULL);
     }
+    for (int i = 0, k = count - 1; i < k; i++, k--) { static Msg t; t = out[i]; out[i] = out[k]; out[k] = t; }
+    return count;
+}
+static Msg g_page[PAGE_MSGS];
+static void set_messages(const J *a) {
+    g_msg_count = parse_page(g_msgs, a);
+    g_has_older = g_msg_count == PAGE_MSGS;
+}
+/* Puts the latest page under whatever older history is already loaded. */
+static void merge_latest(const J *a) {
+    int n = parse_page(g_page, a), keep = 0;
+    if (n == PAGE_MSGS) {
+        unsigned long long first = strtoull(g_page[0].id, NULL, 10);
+        while (keep < g_msg_count && strtoull(g_msgs[keep].id, NULL, 10) < first) keep++;
+        if (keep == g_msg_count) keep = 0; /* no overlap: there may be a gap, start over */
+    }
+    if (!keep) g_has_older = n == PAGE_MSGS;
+    int drop = keep + n - MAX_MSGS;
+    if (drop > 0) {
+        memmove(g_msgs, g_msgs + drop, (keep - drop) * sizeof *g_msgs);
+        keep -= drop; g_has_older = 1; g_msgs[0].height = 0;
+    }
+    memcpy(g_msgs + keep, g_page, n * sizeof *g_msgs);
+    g_msg_count = keep + n;
+}
+static void load_messages(void) {
+    char path[128];
+    snprintf(path, sizeof path, "/channels/%s/messages?limit=%d", g_open_id, PAGE_MSGS);
+    g_want_older = 0; g_msg_count = 0; g_scroll = 0; g_msg_sel = -1; g_msg_gen++;
+    J *a = api(path, NULL);
+    g_load_failed = !a;
+    set_messages(a);
     j_free(a);
-    for (int i = 0, k = g_msg_count - 1; i < k; i++, k--) { static Msg t; t = g_msgs[i]; g_msgs[i] = g_msgs[k]; g_msgs[k] = t; }
+    g_refresh_at = SDL_GetTicks() + REFRESH_MS;
+}
+static void load_older(void) {
+    int room = MAX_MSGS - g_msg_count, limit = room < PAGE_MSGS ? room : PAGE_MSGS;
+    if (!g_has_older || !g_msg_count || limit <= 0) return;
+    char path[160];
+    snprintf(path, sizeof path, "/channels/%s/messages?limit=%d&before=%s", g_open_id, limit, g_msgs[0].id);
+    J *a = api(path, NULL);
+    if (!a) return;
+    int n = parse_page(g_page, a);
+    j_free(a);
+    g_has_older = n == limit;
+    if (!n) return;
+    memmove(g_msgs + n, g_msgs, g_msg_count * sizeof *g_msgs);
+    memcpy(g_msgs, g_page, n * sizeof *g_msgs);
+    g_msg_count += n;
+    g_msgs[n].height = 0; /* it may no longer need a date line or name */
+    if (g_msg_sel >= 0) g_msg_sel += n - 1; /* step up onto the newest of the older ones */
 }
 static void send_message(const char *text) {
     char path[128], *body = malloc(strlen(text) * 6 + 160);
@@ -239,7 +327,7 @@ static void send_message(const char *text) {
 
 /* ------------------- images: downloaded on a worker thread ---------------- */
 #define MAX_IMG 384
-typedef struct { char url[200]; SDL_Surface *surf; SDL_Texture *tex; int state; Uint32 used; } Img; /* 0 free 1 want 2 busy 3 ready */
+typedef struct { char url[600]; SDL_Surface *surf; SDL_Texture *tex; int state, pic; Uint32 used; } Img; /* 0 free 1 want 2 busy 3 ready */
 static Img g_img[MAX_IMG];
 static pthread_mutex_t g_img_lock = PTHREAD_MUTEX_INITIALIZER;
 static atomic_int g_quit, g_dirty;
@@ -265,16 +353,16 @@ static SDL_Surface *circle_mask(SDL_Surface *in, float round) {
 static void *image_thread(void *arg) {
     (void)arg;
     while (!atomic_load(&g_quit)) {
-        int k = -1; char url[200];
+        int k = -1, pic = 0; char url[600];
         pthread_mutex_lock(&g_img_lock);
-        for (int i = 0; i < MAX_IMG; i++) if (g_img[i].state == 1) { k = i; g_img[i].state = 2; COPY(url, g_img[i].url); break; }
+        for (int i = 0; i < MAX_IMG; i++) if (g_img[i].state == 1) { k = i; g_img[i].state = 2; pic = g_img[i].pic; COPY(url, g_img[i].url); break; }
         pthread_mutex_unlock(&g_img_lock);
         if (k < 0) { SDL_Delay(30); continue; }
         struct Buf b = {0};
         SDL_Surface *s = NULL;
         if (http(url, NULL, NULL, &b) == 200) { /* the CDN never gets the token */
             s = IMG_Load_RW(SDL_RWFromConstMem(b.data, (int)b.len), 1);
-            if (s) s = circle_mask(s, strstr(url, "/icons/") ? 0.55f : 1.0f);
+            if (s && !pic) s = circle_mask(s, strstr(url, "/icons/") ? 0.55f : 1.0f);
         }
         free(b.data);
         pthread_mutex_lock(&g_img_lock);
@@ -285,28 +373,86 @@ static void *image_thread(void *arg) {
     return NULL;
 }
 #include "update.h"
+
+/* ------------- auto refresh: fetched on a worker, applied on the main loop -- */
+enum { RF_IDLE, RF_BUSY, RF_DONE };
+static atomic_int g_rf;
+static struct { char url[512], auth[300], channel[24]; unsigned gen; long status; J *json; } RF;
+
+static void *refresh_thread(void *arg) {
+    (void)arg;
+    struct curl_slist *h = curl_slist_append(NULL, RF.auth);
+    struct Buf b = {0};
+    RF.status = http(RF.url, h, NULL, &b);
+    curl_slist_free_all(h);
+    RF.json = j_parse(b.data);
+    free(b.data);
+    atomic_store(&g_rf, RF_DONE);
+    return NULL;
+}
+static void refresh_apply(void) {
+    int ok = RF.status >= 200 && RF.status < 300 && RF.json;
+    /* drop replies for a chat that was left or reloaded in the meantime */
+    if (RF.gen == g_msg_gen && !strcmp(RF.channel, g_open_id)) {
+        if (ok) {
+            char sel[24] = "";
+            if (g_msg_sel >= 0 && g_msg_sel < g_msg_count) COPY(sel, g_msgs[g_msg_sel].id);
+            merge_latest(RF.json);
+            g_msg_sel = -1; /* keep the same message selected, not the same row */
+            for (int i = 0; sel[0] && i < g_msg_count; i++)
+                if (!strcmp(g_msgs[i].id, sel)) g_msg_sel = i;
+            if (g_msg_sel < 0) g_scroll = 0;
+            if (g_load_failed) { g_load_failed = 0; g_error[0] = 0; }
+            atomic_store(&g_dirty, 1);
+        } else if (RF.status == 401) {
+            unlink(TOKEN_FILE); snprintf(g_error, sizeof g_error, "Token rejected. Restart PadChat to log in again.");
+            atomic_store(&g_dirty, 1);
+        } else if (RF.status == 429) {
+            double wait = atof(j_s(RF.json, "retry_after"));
+            if (wait > 0 && wait < 3600) g_refresh_at = SDL_GetTicks() + REFRESH_MS + (Uint32)(wait * 1000);
+        }
+    }
+    j_free(RF.json); RF.json = NULL;
+    atomic_store(&g_rf, RF_IDLE);
+}
+static void auto_refresh(void) {
+    int state = atomic_load(&g_rf);
+    if (state == RF_DONE) { refresh_apply(); return; }
+    if (state != RF_IDLE || g_state != ST_APP || !g_open_id[0]) return;
+    if (!SDL_TICKS_PASSED(SDL_GetTicks(), g_refresh_at) || access(TOKEN_FILE, F_OK)) return; /* no file: token rejected */
+    g_refresh_at = SDL_GetTicks() + REFRESH_MS;
+    snprintf(RF.url, sizeof RF.url, API_BASE "/channels/%s/messages?limit=%d", g_open_id, PAGE_MSGS);
+    snprintf(RF.auth, sizeof RF.auth, "Authorization: %s", g_token);
+    COPY(RF.channel, g_open_id); RF.gen = g_msg_gen;
+    pthread_t t;
+    atomic_store(&g_rf, RF_BUSY);
+    if (!pthread_create(&t, NULL, refresh_thread, NULL)) pthread_detach(t);
+    else atomic_store(&g_rf, RF_IDLE);
+}
 /* NULL while loading or if the download failed. */
-static SDL_Texture *image(SDL_Renderer *r, const char *kind, const char *id, const char *hash) {
-    if (!*id || !*hash ) return NULL;
-    char url[200];
-    snprintf(url, sizeof url, CDN "/%s/%s/%s.png?size=64", kind, id, hash);
-    SDL_Texture *t = NULL; int k = -1;
+#define MAX_PIC_CACHE 48
+static SDL_Texture *cached(SDL_Renderer *r, const char *url, int pic) {
+    SDL_Texture *t = NULL; int k = -1, pics = 0, oldest = -1;
+    /* signed links change their query between fetches, so match pictures without it */
+    size_t key = pic ? strcspn(url, "?") : strlen(url) + 1;
     pthread_mutex_lock(&g_img_lock);
     for (int i = 0; i < MAX_IMG; i++) {
         Img *m = &g_img[i];
-        if (m->state && !strcmp(m->url, url)) {
+        if (m->state && !strncmp(m->url, url, key)) {
             m->used = SDL_GetTicks();
             if (m->state == 3 && m->surf) { m->tex = SDL_CreateTextureFromSurface(r, m->surf); SDL_FreeSurface(m->surf); m->surf = NULL; }
             t = m->tex; k = -2; break;
         }
+        if (m->state && m->pic) { pics++; if (m->state == 3 && (oldest < 0 || m->used < g_img[oldest].used)) oldest = i; }
         if (m->state == 0) { if (k < 0 || g_img[k].state) k = i; }
         else if (m->state == 3 && (k < 0 || (g_img[k].state && m->used < g_img[k].used))) k = i;
     }
+    if (k >= 0 && pic && pics >= MAX_PIC_CACHE && oldest >= 0) k = oldest; /* cap picture memory */
     if (k >= 0) {
         Img *m = &g_img[k];
         if (m->tex) SDL_DestroyTexture(m->tex);
         if (m->surf) SDL_FreeSurface(m->surf);
-        memset(m, 0, sizeof *m); COPY(m->url, url); m->state = 1; m->used = SDL_GetTicks();
+        memset(m, 0, sizeof *m); COPY(m->url, url); m->pic = pic; m->state = 1; m->used = SDL_GetTicks();
     }
     pthread_mutex_unlock(&g_img_lock);
     return t;
@@ -503,6 +649,18 @@ static int wrap(SDL_Renderer *r, const char *s, int x, int y, int maxw, int max)
     return lines ? lines : 1;
 }
 /* Picture if we have one, otherwise a colored circle with the initial. */
+static SDL_Texture *image(SDL_Renderer *r, const char *kind, const char *id, const char *hash) {
+    if (!*id || !*hash ) return NULL;
+    char url[200];
+    snprintf(url, sizeof url, CDN "/%s/%s/%s.png?size=64", kind, id, hash);
+    return cached(r, url, 0);
+}
+static void box(SDL_Renderer *r, int x, int y, int w, int h, int rad, SDL_Color in);
+static void picture(SDL_Renderer *r, const Pic *p, int x, int y) {
+    SDL_Texture *t = cached(r, p->url, 1);
+    if (t) { SDL_Rect q = {x, y, p->w, p->h}; SDL_RenderCopy(r, t, NULL, &q); }
+    else box(r, x, y, p->w, p->h, 6, BG_SIDE);
+}
 static void avatar(SDL_Renderer *r, const char *kind, const char *id, const char *hash, const char *name, int x, int y, int d) {
     SDL_Texture *t = !S.pics && !strcmp(kind, "avatars") ? NULL : image(r, kind, id, hash);
     if (t) { SDL_Rect q = {x, y, d, d}; SDL_RenderCopy(r, t, NULL, &q); return; }
@@ -666,6 +824,7 @@ static void draw_user(SDL_Renderer *r) {
 /* Draws (r set) or measures one message; returns its height. */
 static int message(SDL_Renderer *r, int i, int y, int right) {
     Msg *m = &g_msgs[i], *p = i ? &g_msgs[i - 1] : NULL;
+    if (!r && m->height) return m->height;
     const int x = CHAT_X + 16, tx = CHAT_X + 72, tw = right - tx - 40;
     int newday = !p || local_min(p) / 1440 != local_min(m) / 1440;
     int head = newday || m->reply[0] || strcmp(p->uid, m->uid) || m->when - p->when > 7;
@@ -695,7 +854,13 @@ static int message(SDL_Renderer *r, int i, int y, int right) {
         }
         h += g_lh;
     }
-    h += wrap(r, m->text, tx, y + h, tw, 200) * g_lh + 2;
+    if (m->text[0] || !m->npics) h += wrap(r, m->text, tx, y + h, tw, 200) * g_lh + 2;
+    for (int k = 0, col = 0, row = 0; k < m->npics; k++) {
+        Pic *q = &m->pic[k];
+        if (r) picture(r, q, tx + col * 268, y + h + 4);
+        if (q->h > row) row = q->h;
+        if (++col == 2 || k == m->npics - 1) { h += row + 8; col = row = 0; }
+    }
     if (m->etitle[0]) {
         int ew = tw < 520 ? tw : 520;
         int lines = m->edesc[0] ? wrap(NULL, m->edesc, 0, 0, ew - 32, 3) : 0;
@@ -709,6 +874,7 @@ static int message(SDL_Renderer *r, int i, int y, int right) {
         }
         h += eh + 8;
     }
+    m->height = h;
     return h;
 }
 static const Channel *open_dm(void) {
@@ -721,9 +887,10 @@ static void draw_chat(SDL_Renderer *r) {
     const Channel *dm = open_dm();
     const int right = W, top = TOP + 49, bottom = BOXY - 8;
     fill(r, CHAT_X, TOP, W - CHAT_X, H - TOP, BG_CHAT);
-    int total = 0, welcome = g_open_id[0] && g_msg_count < MAX_MSGS && !g_error[0] ? (dm ? 240 : 180) : 0;
+    int total = 0, welcome = g_open_id[0] && !g_has_older && !g_error[0] ? (dm ? 240 : 180) : 0;
+    int more = g_has_older ? 40 : 0; /* note above the oldest loaded message */
     for (int i = 0; i < g_msg_count; i++) total += message(NULL, i, 0, right);
-    g_maxscroll = total + welcome - (bottom - top);
+    g_maxscroll = total + welcome + more - (bottom - top);
     if (g_maxscroll < 0) g_maxscroll = 0;
     g_scroll = clampi(g_scroll, 0, g_maxscroll);
     if (g_msg_sel >= 0 && g_msg_sel < g_msg_count) { /* keep the selection on screen */
@@ -740,6 +907,10 @@ static void draw_chat(SDL_Renderer *r) {
         y -= h;
         if (y < bottom && i == g_msg_sel) { fill(r, CHAT_X, y + 4, right - CHAT_X, h - 2, BG_RAISE); fill(r, CHAT_X, y + 4, 3, h - 2, ACCENT); }
         if (y < bottom) message(r, i, y, right);
+    }
+    if (more && y > top) {
+        const char *note = g_msg_count < MAX_MSGS ? "Press Up for older messages" : "That's as far back as it goes. Square returns to the latest.";
+        text(r, FS, note, (CHAT_X + right) / 2 - text_w(FS, note) / 2, y - 28, 0, DIM);
     }
     if (welcome && y > top) {
         char line[240];
@@ -1227,6 +1398,7 @@ static void typed_done(void) {
     else ed_typed(g_type_for, g_field);
 }
 static void change(int id, int dir) {
+    if (id == O_SIZE || id == O_TZ) for (int i = 0; i < g_msg_count; i++) g_msgs[i].height = 0;
     switch (id) {
     case O_THEME: theme_apply((theme_index() + g_theme_count + dir) % g_theme_count); break;
     case O_SIZE: S.size = (S.size + 3 + dir) % 3; load_fonts(); break;
@@ -1268,6 +1440,7 @@ static void move(int dx, int dy) {
         if (g_msg_sel < 0) { if (dy < 0) g_msg_sel = g_msg_count - 1; }
         else if (g_msg_sel + dy >= g_msg_count) { g_msg_sel = -1; g_scroll = 0; }
         else if (g_msg_sel + dy >= 0) g_msg_sel += dy;
+        else if (g_has_older) g_want_older = 1;
     }
 }
 static void open_channel(SDL_Renderer *r) {
@@ -1436,12 +1609,19 @@ int main(void) {
                 held = 1; atomic_store(&g_dirty, 1);
             }
         }
+        if (g_want_older) {
+            g_want_older = 0;
+            COPY(g_error, "Loading..."); render(ren); load_older();
+            if (!strcmp(g_error, "Loading...")) g_error[0] = 0;
+            atomic_store(&g_dirty, 1);
+        }
+        auto_refresh();
         if (atomic_exchange(&g_dirty, 0)) render(ren);
         SDL_Delay(16);
     }
     atomic_store(&g_quit, 1);
     pthread_join(img_thread, NULL);
-    curl_global_cleanup();
+    if (atomic_load(&g_rf) != RF_BUSY) curl_global_cleanup(); /* a refresh may still be in flight */
     IMG_Quit(); TTF_Quit(); SDL_Quit();
     return 0;
 }
