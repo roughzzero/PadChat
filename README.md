@@ -1,66 +1,146 @@
-# PadChat (unofficial Discord-style client for jailbroken PS5)
+<div align="center">
 
-**Use a throwaway Discord account.** This logs in with your account's own
-user token and talks to Discord's API the way no approved app does — that
-breaks Discord's Terms of Service and the account can get disabled. Jailbreaking
-the console is its own separate risk (bricking, bans, losing online play) —
-you already know that part.
+<img src="docs/icon.png" width="140" alt="PadChat icon">
 
-## What's here
+# PadChat
 
-- `src/main.c` — the whole app: QR-code login, server/channel/chat screens,
-  DualSense navigation, PS5 system keyboard, Discord REST calls.
-- `src/qrcodegen.*` — a small public-domain QR generator (Project Nayuki).
-- `src/theme.h` — colors, theme files and saved settings.
-- `assets/` — bundled UI fonts.
-- `themes/` — theme files that ship with the app.
-- `pkg/` — the PPSA-style package folder. `pkg/sce_sys/param.json` already
-  has a title ID (`PPSA09999`) and icons; `pkg/eboot.bin` appears once you
-  build it (below).
-- `Makefile` — builds against `ps5-payload-sdk`.
+**An unofficial, Discord-style chat client for jailbroken PS5 consoles**
 
-This was written and syntax/logic-checked on a desktop Linux box (compiles
-clean, runs its full event loop without crashing). It has **not** been run
-on an actual PS5, because the real cross-compiler only exists inside a
-Docker toolchain image I don't have access to from here. You'll need to do
-the actual PS5 build yourself — one command, below.
+![Platform](https://img.shields.io/badge/platform-PS5%20homebrew-0070d1)
+![Language](https://img.shields.io/badge/language-C-555555)
+![UI](https://img.shields.io/badge/UI-SDL2-173354)
+![Release](https://img.shields.io/github/v/release/roughzzero/PadChat?color=5865f2)
 
-## Build and install
+[✨ Features](#-features) · [📸 Screenshots](#-screenshots) · [📦 Install](#-install) · [🎮 Controls](#-controls) · [🎨 Themes](#-themes) · [🔧 Build](#-build-from-source)
 
-Push to GitHub; the Actions workflow produces a `PadChat` artifact. Copy the
-`PadChat` folder inside it to `/data/homebrew/` over FTP and launch it from the
-homebrew launcher (websrv).
+</div>
 
-## 3. First run — logging in
+---
 
-1. Launch PadChat. It shows a QR code and a URL like `http://192.168.x.x:8090/`.
-2. On your phone, **on the same Wi-Fi**, scan the code (or type the URL).
-3. Get your token: log into discord.com in a browser, open dev tools
-   (F12) → Network tab, refresh, find any request to `discord.com/api`,
-   and copy the `Authorization` request header's value.
-4. Paste it into the page on your phone and submit. The PS5 saves it to
-   `padchat_token.txt` next to the binary and logs straight in.
+> [!WARNING]
+> **Use a throwaway Discord account.** PadChat logs in with your account's user
+> token. That breaks Discord's Terms of Service and **the account can be
+> disabled**. Jailbreaking has its own risks (bans, losing online play, bricking).
+> PadChat is not affiliated with Discord or Sony.
 
-## Controls
+## ✨ Features
 
-D-pad / left stick moves, left/right switches column, Cross opens, Circle goes
-back, Options opens settings, Triangle opens the PS5 keyboard, Square refreshes.
+| | |
+|---|---|
+| 💬 **Chat** | Direct messages and server text channels, replies, link cards |
+| 🖼️ **Pictures** | User and server pictures, with a toggle for user pictures |
+| 📱 **Easy login** | Scan a QR code and paste your token from your phone |
+| ⌨️ **PS5 keyboard** | Type with the console's own on-screen keyboard |
+| 🎨 **Custom themes** | Create them on the console or in a text file |
+| ⚙️ **Settings** | Text size, clock, time zone, buttons, stick, scroll speed, vibration |
+| 🔄 **Updates** | Checks GitHub for new releases and can download them |
 
-In a chat, Up/Down selects a message, R2 replies, L2 jumps to the newest and
-L1/R1 switches chat.
+## 📸 Screenshots
 
-## Themes
+*Rendered on a desktop with sample data.*
 
-Make your own on the console (Options → Appearance → New theme) or as a small
-text file. Full guide: [THEMES.md](THEMES.md).
+![Chat screen](docs/chat.png)
 
-## Known gaps
+| Settings | Theme creator |
+|---|---|
+| ![Settings](docs/settings.png) | ![Theme creator](docs/theme-editor.png) |
 
-No live updates, emoji, inline images or member list. Times are UTC. Channels
-you cannot access still show in the list. Not yet run on a console.
+## 📦 Install
 
-## Releases
+**You need:** a jailbroken PS5, the homebrew launcher (websrv) and FTP access.
 
-PadChat checks the latest GitHub release on start. For a new version, raise
-`VERSION` in the Makefile and tag the release to match (for example `v1.2.0`)
-with the `.ffpfsc` attached.
+1. Get the `PadChat` folder (see [Build from source](#-build-from-source)).
+2. Copy it to `/data/homebrew/` over FTP.
+3. Launch **PadChat** from the homebrew launcher.
+
+[Releases](https://github.com/roughzzero/PadChat/releases) also include a
+`.ffpfsc` package, if you prefer to mount that the way you usually do.
+
+## 🔑 First login
+
+1. PadChat shows a QR code and an address like `http://192.168.x.x:8090/`.
+2. Scan it with a phone on the **same Wi-Fi**.
+3. In a computer browser, log in at discord.com, open developer tools (`F12`),
+   go to **Network**, refresh, click a request to `discord.com/api` and copy the
+   `Authorization` request header.
+4. Paste it into the page on your phone and send it.
+
+> [!CAUTION]
+> Your token is as powerful as your password. **Never share it.** The login page
+> uses plain HTTP, so only log in on a network you trust. The token is saved
+> unencrypted in `padchat_token.txt` on the console. **Log out** in settings
+> removes it.
+
+## 🎮 Controls
+
+| Button | Action |
+|---|---|
+| 🕹️ D-pad / left stick | Move, switch column, select a message |
+| ✖️ Cross | Open / type |
+| ⭕ Circle | Back |
+| 🔺 Triangle | Type a message |
+| 🟪 Square | Refresh messages |
+| `R2` | Reply to the selected message |
+| `L2` | Jump to the newest message |
+| `L1` / `R1` | Previous / next chat |
+| ☰ Options | Settings |
+
+Cross and Circle can be swapped in **Settings > Controller**.
+
+## 🎨 Themes
+
+Open **Settings > Appearance > New theme**, pick your colors and save. You can
+also write a small `.theme` file by hand.
+
+📖 **[Read the theme guide](THEMES.md)** to make and share your own.
+
+## 🔧 Build from source
+
+**The easy way:** fork the repo and run the **Build PadChat** workflow in the
+Actions tab. Download the `PadChat` artifact when it finishes.
+
+**Locally:** install [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk)
+with the pacbrew SDL2, SDL2_ttf, SDL2_image and curl libraries, then run:
+
+```sh
+make PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
+```
+
+This creates `pkg/eboot.bin`. The workflow file
+[`build.yml`](.github/workflows/build.yml) shows how to assemble the app folder.
+
+<details>
+<summary>📁 <b>Project layout</b></summary>
+
+| Path | What it is |
+|---|---|
+| `src/main.c` | Screens, controls and Discord requests |
+| `src/theme.h` | Colors, theme files and saved settings |
+| `src/ime.h` | PS5 system keyboard |
+| `src/update.h` | Release check and download |
+| `src/json.h` | Small JSON parser |
+| `src/qrcodegen.*` | QR code generator |
+| `assets/` | Fonts and certificates |
+| `themes/` | Themes that ship with the app |
+| `pkg/` | Package files and icons |
+
+</details>
+
+## 🚧 Known limits
+
+- No live updates: press Square to refresh
+- No emoji, inline images or member list
+- Group chats don't show their custom icon
+- Channels you can't access still appear in the list
+
+## 🚀 Releasing (maintainer)
+
+Raise `VERSION` in the `Makefile`, tag the release to match (for example
+`v1.2.0`) and attach the `.ffpfsc`. PadChat looks for that file when it checks
+for updates.
+
+## 🙏 Credits
+
+- [ps5-payload-dev](https://github.com/ps5-payload-dev) for the SDK and libraries
+- [QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) by Project Nayuki (MIT)
+- [Inter](https://github.com/rsms/inter) font ([license](assets/FONT-LICENSE.txt))

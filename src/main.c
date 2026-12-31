@@ -990,8 +990,8 @@ static void draw_preview(SDL_Renderer *r, int x, int y, int w, int h) {
     text(r, FS, "# general", x + 82, y + 52, 150, TEXT);
     text(r, FS, "# off-topic", x + 78, y + 90, 160, DIM);
     round_rect(r, x + 270, y + 18, 36, 36, 18, ACCENT);
-    text(r, FB, "RoughZero", x + 320, y + 16, 200, TEXT);
-    text(r, FS, "01:40 pm", x + 328 + text_w(FB, "RoughZero"), y + 20, 0, DIM);
+    text(r, FB, g_me_name, x + 320, y + 16, 200, TEXT);
+    int nw_ = text_w(FB, g_me_name); text(r, FS, "01:40 pm", x + 328 + (nw_ < 200 ? nw_ : 200), y + 20, 0, DIM);
     text(r, F, "This is how messages look.", x + 320, y + 44, w - 340, TEXT);
     text(r, F, "https://github.com", x + 320, y + 72, w - 340, mix(ACCENT, TEXT, .35f));
     text(r, FS, "Error messages look like this.", x + 270, y + h - 80, w - 290, ERR);
