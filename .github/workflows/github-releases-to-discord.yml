@@ -6,8 +6,8 @@ on:
     types: [published]
   workflow_dispatch:
     inputs:
-      release_name:
-        description: "Release tag or name to send"
+      release_tag:
+        description: "Release tag to resend (e.g. v1.6.0)"
         required: true
         type: string
 
@@ -15,8 +15,24 @@ jobs:
   github-releases-to-discord:
     runs-on: ubuntu-latest
     steps:
-      - name: GitHub Releases to Discord
+      - name: Get release details
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          if [ "${{ github.event_name }}" = "release" ]; then
+            echo "tag=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          fi
+
+          gh release view "$(cat "$GITHUB_OUTPUT" | cut -d= -f2)" \
+            --json name,tagName,body,url \
+            > release.json
+
+      - name: Send release to Discord
         uses: SethCohen/github-releases-to-discord@v1
         with:
           webhook_url: ${{ secrets.WEBHOOK_URL }}
-          release_name: ${{ inputs.release_name }}
+          release_name: ${{ steps.release.outputs.tag }}
