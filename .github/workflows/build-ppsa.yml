@@ -55,6 +55,13 @@ jobs:
           json.dump(p, open(path, "w"), indent=2)
           PY
 
+      - name: Fix linker flags
+        run: |
+          # lld rejects -D flags, and the Sce libraries are already linked by full path
+          f=native/tools/setup-pacbrew-dependencies.sh
+          sed -i 's|^\( *\)if flag == "-pthread":$|\1if flag.startswith(("-D", "-lSce")):\n\1    continue\n&|' "$f"
+          grep -q 'startswith(("-D", "-lSce"))' "$f"
+
       - name: Build PPSA folder and FFPFSC
         working-directory: native
         run: |
