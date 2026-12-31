@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "Release tag to resend (e.g. v1.6.0)"
+        description: "Release tag to resend (e.g. v1.1.0)"
         required: true
         type: string
 
@@ -16,28 +16,47 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
 
-      - name: Get release details
-        id: release
+    steps:
+      - name: Send release to Discord
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag }}
+          WEBHOOK_URL: ${{ secrets.WEBHOOK_URL }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_TAG: ${{ github.event.release.tag_name }}
+          INPUT_TAG: ${{ inputs.release_tag }}
         run: |
-          if [ "${{ github.event_name }}" = "release" ]; then
-            TAG="${{ github.event.release.tag_name }}"
+          if [ "$EVENT_NAME" = "release" ]; then
+            TAG="$EVENT_TAG"
+          else
+            TAG="$INPUT_TAG"
           fi
 
-          gh release view "$TAG" \
-            --json name,tagName,body,url \
-            > release.json
+          RELEASE=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/$TAG")
 
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          NAME=$(echo "$RELEASE" | jq -r '.name // .tag_name')
+          BODY=$(echo "$RELEASE" | jq -r '.body // "No release notes provided."')
+          URL=$(echo "$RELEASE" | jq -r '.html_url')
+          DATE=$(echo "$RELEASE" | jq -r '.published_at')
 
-      - name: Send release to Discord
-        uses: SethCohen/github-releases-to-discord@v1
-        with:
-          webhook_url: ${{ secrets.WEBHOOK_URL }}
-          release_name: ${{ steps.release.outputs.tag }}
+          jq -n \
+            --arg name "$NAME" \
+            --arg body "$BODY" \
+            --arg url "$URL" \
+            --arg date "$DATE" \
+            '{
+              username: "GitHub Releases",
+              embeds: [{
+                title: $name,
+                url: $url,
+                description: $body,
+                color: 3447003,
+                timestamp: $date,
+                footer: {
+                  text: "PadChat • GitHub Releases"
+                }
+              }]
+            }' > payload.json
+
+          curl -fsS -H "Content-Type: application/json" \
+            -d @payload.json "$WEBHOOK_URL"
