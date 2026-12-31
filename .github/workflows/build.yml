@@ -19,7 +19,7 @@ jobs:
       - name: Assemble homebrew folder
         run: |
           mkdir -p out/PadChat
-          cp -r pkg/assets pkg/sce_sys out/PadChat/
+          cp -r pkg/assets pkg/sce_sys themes out/PadChat/
           cp pkg/eboot.bin out/PadChat/eboot.elf
       - uses: actions/upload-artifact@v4
         with:

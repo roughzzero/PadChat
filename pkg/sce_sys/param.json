@@ -6,7 +6,7 @@
   "titleId": "PPSA09999",
   "titleName": "PadChat",
   "version": "01.00",
-  "requiredSystemSoftwareVersion": "01.000.000",
+  "requiredSystemSoftwareVersion": "01.100.000",
   "localizedParams": {
     "defaultLanguage": "en-US",
     "en-US": { "titleName": "PadChat" }
