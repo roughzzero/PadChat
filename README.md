@@ -6,6 +6,11 @@
 
 **An unofficial Discord-style chat client for jailbroken PS5 consoles**
 
+[![Platform](https://img.shields.io/badge/Platform-PlayStation%205-003791?style=for-the-badge&logo=playstation&logoColor=white)](https://www.playstation.com/)
+[![Status](https://img.shields.io/badge/Status-Stable-green?style=for-the-badge)](https://github.com/roughzzero/PadChat/releases)
+[![License](https://img.shields.io/badge/License-See%20credits-lightgrey?style=for-the-badge)](https://github.com/roughzzero/ShadowMount-Doctor)
+
+
 </div>
 
 > [!WARNING]
