@@ -1,0 +1,4 @@
+build/
+pkg/eboot.bin
+padchat_token.txt
+*.bmp

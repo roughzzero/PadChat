@@ -1,0 +1,79 @@
+name: Build PPSA folder and FFPFSC (experimental)
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: padchat
+
+      - uses: actions/checkout@v4
+        with:
+          repository: mpereiraesaa/ps5-native-app-boilerplate
+          ref: 38c9175869f101c8ab7f2c14195c69c5e581e905
+          path: native
+
+      - name: Install tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang-18 lld-18 pkg-config python3-venv
+
+      - name: Put PadChat into the native app project
+        run: |
+          rm -rf native/src native/assets
+          cp -r padchat/src native/src
+          cp -r padchat/assets native/assets
+          cp -r padchat/themes native/assets/themes
+
+          # A native app's own folder (/app0) is read-only; saves go to /download0
+          sed -i 's|"assets/|"/app0/assets/|g' native/src/main.c
+          sed -i 's|^int main(void) {$|&\n    chdir("/download0");|' native/src/main.c
+          sed -i -e 's|"/data/padchat/themes"|"/download0/themes"|' \
+                 -e 's|mkdir("/data/padchat"|mkdir("/download0"|' \
+                 -e 's|"themes", USER_THEMES|"/app0/assets/themes", USER_THEMES|' \
+                 -e 's|USER_THEMES, "themes"|USER_THEMES, "/app0/assets/themes"|' native/src/theme.h
+          grep -q 'chdir("/download0")' native/src/main.c
+          grep -q '"/app0/assets/themes", USER_THEMES' native/src/theme.h
+
+          for f in padchat/pkg/sce_sys/icon0.png padchat/sce_sys/icon0.png; do
+            if [ -f "$f" ]; then cp "$f" native/sce_sys/icon0.png; break; fi
+          done
+
+          python3 - <<'PY'
+          import json
+          path = "native/sce_sys/param.json"
+          p = json.load(open(path))
+          p.update(titleId="PPSA09999", conceptId="09999",
+                   contentId="IV0000-PPSA09999_00-PADCHAT000000000",
+                   contentVersion="01.001.001", masterVersion="01.00",
+                   downloadDataSize=256)
+          lang = p["localizedParameters"]["defaultLanguage"]
+          p["localizedParameters"][lang]["titleName"] = "PadChat"
+          json.dump(p, open(path, "w"), indent=2)
+          PY
+
+      - name: Build PPSA folder and FFPFSC
+        working-directory: native
+        run: |
+          make ffpfsc APP_INCLUDE_PATHS=src \
+            PACBREW_PACKAGES="sdl2 SDL2_ttf SDL2_image libcurl"
+
+      - name: Collect output
+        run: |
+          mkdir -p out/folder
+          cp -r native/dist/PPSA09999 out/folder/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PPSA09999-folder
+          path: out/folder
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PPSA09999-ffpfsc
+          path: native/dist/PPSA09999.ffpfsc
+          if-no-files-found: error
