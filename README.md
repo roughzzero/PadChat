@@ -94,21 +94,6 @@ also write a small `.theme` file by hand.
 
 📖 **[Read the theme guide](THEMES.md)** to make and share your own.
 
-## 🔧 Build from source
-
-**The easy way:** fork the repo and run the **Build PadChat** workflow in the
-Actions tab. Download the `PadChat` artifact when it finishes.
-
-**Locally:** install [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk)
-with the pacbrew SDL2, SDL2_ttf, SDL2_image and curl libraries, then run:
-
-```sh
-make PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
-```
-
-This creates `pkg/eboot.bin`. The workflow file
-[`build.yml`](.github/workflows/build.yml) shows how to assemble the app folder.
-
 <details>
 <summary>📁 <b>Project layout</b></summary>
 
@@ -128,17 +113,9 @@ This creates `pkg/eboot.bin`. The workflow file
 
 ## 🚧 Known limits
 
-- No true live updates: the open chat refreshes every 5 seconds (Square
-  refreshes right away); the channel list doesn't
 - No emoji or member list; GIFs show as a still picture
 - Group chats don't show their custom icon
 - Channels you can't access still appear in the list
-
-## 🚀 Releasing (maintainer)
-
-Raise `VERSION` in the `Makefile`, tag the release to match (for example
-`v1.2.0`) and attach the `.ffpfsc`. PadChat looks for that file when it checks
-for updates.
 
 ## 🙏 Credits
 
