@@ -14,7 +14,12 @@ on:
 jobs:
   github-releases-to-discord:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
       - name: Get release details
         id: release
         env:
@@ -22,14 +27,14 @@ jobs:
           TAG: ${{ inputs.release_tag }}
         run: |
           if [ "${{ github.event_name }}" = "release" ]; then
-            echo "tag=${{ github.event.release.tag_name }}" >> "$GITHUB_OUTPUT"
-          else
-            echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+            TAG="${{ github.event.release.tag_name }}"
           fi
 
-          gh release view "$(cat "$GITHUB_OUTPUT" | cut -d= -f2)" \
+          gh release view "$TAG" \
             --json name,tagName,body,url \
             > release.json
+
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
 
       - name: Send release to Discord
         uses: SethCohen/github-releases-to-discord@v1
