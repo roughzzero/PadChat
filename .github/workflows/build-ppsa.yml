@@ -62,6 +62,65 @@ jobs:
           sed -i 's|^\( *\)if flag == "-pthread":$|\1if flag.startswith(("-D", "-lSce")):\n\1    continue\n&|' "$f"
           grep -q 'startswith(("-D", "-lSce"))' "$f"
 
+      - name: Add missing system functions
+        run: |
+          cat > native/src/compat.c <<'COMPAT'
+          /* Functions the prebuilt libraries expect but a native title does not provide. */
+          #include <errno.h>
+          #include <fcntl.h>
+          #include <stdlib.h>
+          #include <time.h>
+          #include <unistd.h>
+
+          struct tm *gmtime_r(const time_t *t, struct tm *out) {
+              long long s = *t, days = s / 86400, rem = s % 86400;
+              if (rem < 0) { rem += 86400; days--; }
+              out->tm_hour = (int)(rem / 3600);
+              out->tm_min = (int)(rem / 60 % 60);
+              out->tm_sec = (int)(rem % 60);
+              out->tm_wday = (int)((days % 7 + 11) % 7); /* 1 Jan 1970 was a Thursday */
+              long long z = days + 719468, era = (z >= 0 ? z : z - 146096) / 146097;
+              long long doe = z - era * 146097;
+              long long yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+              long long doy = doe - (365 * yoe + yoe / 4 - yoe / 100); /* from 1 March */
+              long long mp = (5 * doy + 2) / 153;
+              long long month = mp < 10 ? mp + 3 : mp - 9;
+              long long year = yoe + era * 400 + (month <= 2);
+              int leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+              out->tm_mday = (int)(doy - (153 * mp + 2) / 5 + 1);
+              out->tm_mon = (int)month - 1;
+              out->tm_year = (int)(year - 1900);
+              out->tm_yday = (int)(month > 2 ? doy + 59 + leap : doy - 306);
+              out->tm_isdst = 0;
+              return out;
+          }
+          /* curl needs a working one to wake itself up */
+          int pipe2(int fd[2], int flags) {
+              if (pipe(fd)) return -1;
+              if (flags & O_NONBLOCK)
+                  for (int i = 0; i < 2; i++) fcntl(fd[i], F_SETFL, fcntl(fd[i], F_GETFL) | O_NONBLOCK);
+              return 0;
+          }
+          /* the rest belong to features PadChat does not use */
+          int dladdr(const void *addr, void *info) { (void)addr; (void)info; return 0; }
+          int sendmmsg() { errno = ENOSYS; return -1; }
+          int recvmmsg() { errno = ENOSYS; return -1; }
+          int _setjmp() { return 0; }
+          void _longjmp() { abort(); }
+          unsigned int if_nametoindex(const char *name) { (void)name; return 0; }
+          int getpwuid_r(unsigned int uid, void *pwd, char *buf, size_t len, void **result) {
+              (void)uid; (void)pwd; (void)buf; (void)len;
+              *result = 0;
+              return ENOENT;
+          }
+          char *nl_langinfo(int item) { (void)item; return "UTF-8"; }
+          int ___mb_cur_max(void) { return 4; }
+          void __assert(const char *func, const char *file, int line, const char *expr) {
+              (void)func; (void)file; (void)line; (void)expr;
+              abort();
+          }
+          COMPAT
+
       - name: Build PPSA folder and FFPFSC
         working-directory: native
         run: |
