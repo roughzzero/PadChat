@@ -26,7 +26,7 @@ The preview on the right changes as you edit. To change or delete a theme later,
 select it in Appearance and choose **Edit theme**.
 
 Your theme is saved as a text file in `/data/padchat/themes/` (or in the app's
-`themes/` folder if `/data` can't be written).
+own storage if `/data` can't be written).
 
 ## Option B: write a theme file
 
