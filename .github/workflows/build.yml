@@ -19,7 +19,7 @@ jobs:
           sudo tar --no-same-owner -xzf ps5-payload-dev.tar.gz -C /
       - name: Fetch build sources
         run: |
-          git clone --depth 1 https://github.com/blackbearreloaded/ps5-native-app-boilerplate /tmp/boilerplate
+          git clone --depth 1 https://github.com/BlackBearRevived/ps5-native-app-boilerplate /tmp/boilerplate
           git clone --depth 1 https://github.com/ps5-payload-dev/sdk /tmp/sdk-src
       - name: Build
         env:
