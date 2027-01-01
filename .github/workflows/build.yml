@@ -20,7 +20,7 @@ jobs:
         run: |
           mkdir -p out/PadChat
           cp -r pkg/assets pkg/sce_sys themes out/PadChat/
-          cp pkg/eboot.bin out/PadChat/eboot.elf
+          cp pkg/eboot.bin out/PadChat/eboot.bin
       - uses: actions/upload-artifact@v4
         with:
           name: PadChat
