@@ -6,10 +6,12 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <errno.h>
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_image.h>
 #include <SDL2/SDL_ttf.h>
 #include <curl/curl.h>
+#include <ctype.h>
 #include <qrcodegen.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -491,6 +493,9 @@ static const char *LOGIN_PAGE =
     "<button style='padding:10px 20px'>Send to console</button>"
     "</form></body></html>";
 
+static char g_login_url[96];
+#include "captcha.h"
+
 static void *http_server_thread(void *arg) {
     int port = *(int *)arg;
     int srv = socket(AF_INET, SOCK_STREAM, 0);
@@ -507,7 +512,7 @@ static void *http_server_thread(void *arg) {
         struct sockaddr_in cli; socklen_t cl = sizeof(cli);
         int fd = accept(srv, (struct sockaddr *)&cli, &cl);
         if (fd < 0) continue;
-        char req[8192] = {0};
+        char req[16384] = {0};
         ssize_t n = 0, got;
         while ((got = read(fd, req + n, sizeof(req) - 1 - n)) > 0) {
             n += got;
@@ -515,7 +520,12 @@ static void *http_server_thread(void *arg) {
             char *cl_hdr = strcasestr(req, "Content-Length:");
             if (h && (!cl_hdr || (long)strlen(h + 4) >= atol(cl_hdr + 15))) break;
         }
-        if (n > 0 && strncmp(req, "POST /token", 11) == 0) {
+        char *form = strstr(req, "\r\n\r\n");
+        if (n > 0 && strncmp(req, "POST /captcha", 13) == 0 && form) {
+            captcha_submit(fd, form + 4);
+        } else if (n > 0 && strncmp(req, "GET /captcha", 12) == 0) {
+            captcha_page(fd);
+        } else if (n > 0 && strncmp(req, "POST /token", 11) == 0) {
             char *body = strstr(req, "\r\n\r\n");
             if (body) {
                 body += 4;
@@ -576,15 +586,46 @@ static TTF_Font *F, *FS, *FB, *FM, *FH; /* body, small, semibold, title, heading
 static int g_menu, g_cat, g_row, g_in_page, g_popup_sel, g_hint_x, g_maxscroll, g_lh = 27, running = 1;
 static int g_line_h(void) { return g_lh; }
 
+/* The font files are read into memory once: opening them by relative path through
+ * SDL failed on the console ("Invalid argument"). The bytes stay allocated,
+ * because SDL_ttf reads from them for as long as a font is open. */
+static void *read_asset(const char *name, int *len) {
+    void plog(const char *fmt, ...);
+    char path[64];
+    snprintf(path, sizeof path, "/app0/%s", name);
+    FILE *in = fopen(path, "rb");
+    if (!in) { plog("open %s failed: %s", path, strerror(errno)); return NULL; }
+    size_t cap = 4u << 20, n = 0, got;
+    char *data = malloc(cap);
+    while (data && (got = fread(data + n, 1, cap - n, in)) > 0) {
+        n += got;
+        if (n == cap) {
+            char *more = realloc(data, cap *= 2);
+            if (!more) free(data);
+            data = more;
+        }
+    }
+    if (data && (ferror(in) || !n)) { plog("read %s failed after %d bytes: %s", path, (int)n, strerror(errno)); free(data); data = NULL; }
+    fclose(in);
+    *len = (int)n;
+    return data;
+}
+
 static void load_fonts(void) {
+    void plog(const char *fmt, ...);
     static const int pct[] = {90, 100, 118};
-    static const struct { const char *file; int size; } f[] = {
-        {"assets/regular.otf", 19}, {"assets/regular.otf", 15}, {"assets/semibold.otf", 19},
-        {"assets/semibold.otf", 23}, {"assets/semibold.otf", 32}};
+    static const char *const files[] = {"assets/regular.otf", "assets/semibold.otf"};
+    static const struct { int file, size; } f[] = {{0, 19}, {0, 15}, {1, 19}, {1, 23}, {1, 32}};
+    static void *data[2];
+    static int len[2];
     TTF_Font **slot[] = {&F, &FS, &FB, &FM, &FH};
+    for (int i = 0; i < 2; i++)
+        if (!data[i]) data[i] = read_asset(files[i], &len[i]);
     for (int i = 0; i < 5; i++) {
+        int k = f[i].file;
         if (*slot[i]) TTF_CloseFont(*slot[i]);
-        *slot[i] = TTF_OpenFont(f[i].file, f[i].size * pct[S.size] / 100);
+        *slot[i] = data[k] ? TTF_OpenFontRW(SDL_RWFromConstMem(data[k], len[k]), 1, f[i].size * pct[S.size] / 100) : NULL;
+        if (data[k] && !*slot[i]) plog("font %s failed: %s", files[k], TTF_GetError());
     }
     g_lh = 27 * pct[S.size] / 100;
 }
@@ -1372,7 +1413,6 @@ static void draw_popup(SDL_Renderer *r) {
     }
     if (s == UP_DL_FAILED) { icon(r, I_CROSS, 688, 592); text(r, FS, "OK", 734, 600, 0, DIM); }
 }
-static char g_login_url[96];
 static void draw_qr(SDL_Renderer *r, const char *s, int x, int y, int px) {
     static uint8_t tmp[qrcodegen_BUFFER_LEN_MAX], qr[qrcodegen_BUFFER_LEN_MAX];
     if (!qrcodegen_encodeText(s, tmp, qr, qrcodegen_Ecc_MEDIUM, qrcodegen_VERSION_MIN,
@@ -1398,7 +1438,7 @@ static void render(SDL_Renderer *r) {
         text(r, F, g_login_url, 440, 680, 0, ACCENT);
         /* without a Discord code, the QR opens the token page as before */
         draw_qr(r, url[0] ? url : g_login_url, 1100, 330, 10);
-        text(r, F, url[0] ? "Discord login" : "Token page", 1100, 800, 0, DIM);
+        text(r, F, strstr(url, "/captcha") ? "CAPTCHA page" : url[0] ? "Discord login" : "Token page", 1100, 800, 0, DIM);
     } else {
         draw_top(r); draw_rail(r); draw_list(r); draw_user(r); draw_chat(r);
         fill(r, 0, TOP, W, 1, LINE); fill(r, RAIL, TOP, 1, BOXY - 8 - TOP, LINE); fill(r, CHAT_X, TOP, 1, H - TOP, LINE);

@@ -1,57 +1,87 @@
 <div align="center">
 
-<img src="icon0.png" width="140" alt="PadChat icon">
+<img src="sce_sys/icon0.png" width="140" alt="PadChat icon">
 
 # PadChat
 
 **An unofficial Discord-style chat client for jailbroken PS5 consoles**
 
+![Platform](https://img.shields.io/badge/platform-PS5%20homebrew-0070d1)
+![Language](https://img.shields.io/badge/language-C%20%2F%20SDL2-555555)
+![License](https://img.shields.io/badge/license-GPL--3.0-blue)
+
+[✨ Features](#-features) · [📦 Install](#-install) · [🔑 Log in](#-log-in) · [🎮 Controls](#-controls) · [🔄 Updates](#-updates)
+
 </div>
 
-> [!WARNING]
-> Using PadChat breaks Discord's Terms of Service and can get your account
-> **disabled**. Use a throwaway account. Jailbreaking has its own risks.
+> ⚠️ **Warning:** using PadChat breaks Discord's Terms of Service and can get your
+> account disabled. Use a throwaway account. Jailbreaking has its own risks.
 > Not affiliated with Discord or Sony.
 
-## Features
+## ✨ Features
 
-- DMs and server text channels, with replies and pictures
-- QR code login
-- PS5 on-screen keyboard
-- Custom themes ([theme guide](THEMES.md))
+| | |
+|---|---|
+| 💬 **Chat** | DMs and server text channels, with replies and pictures |
+| 📱 **Login** | Scan a QR code, or paste a token |
+| ⌨️ **Keyboard** | The PS5's own on-screen keyboard |
+| 🎨 **Themes** | Make your own ([theme guide](THEMES.md)) |
+| 🔄 **Updates** | From GitHub releases, after asking |
 
-## Install
+## 🧰 Requirements
 
-You need a jailbroken PS5, the homebrew launcher (websrv) and FTP.
+- A jailbroken PS5 with fake-signed app support (such as kstuff)
+- ShadowMount+ (1.7beta4 or newer to update without the helper)
+- A payload loader on port 9021 for updates the app cannot do itself,
+  including the first update of a `.ffpfsc` install
 
-1. Download PadChat from [Releases](https://github.com/roughzzero/PadChat/releases).
-2. Copy the `PPSA09999.ffpfsc` folder to `/data/homebrew/` over FTP or USB.
-3. Launch **PadChat** from the homebrew launcher.
+## 📦 Install
 
-## Login
+1. Copy `PPSA09999.ffpfsc` to `/data/homebrew/` by FTP. Do not unzip or rename it.
+2. Start **PadChat** from the home screen.
 
-1. Open Discord on your phone, tap **You**, the gear, then **Scan QR Code**.
-2. Scan the code on your TV and approve it.
+Or unzip `PPSA09999.zip` and copy the `PPSA09999` folder instead. Keep only one of the two.
 
-Only scan codes on your own screen. If QR login fails, press **Triangle** to
-log in with a token instead (never share your token).
+## 🔑 Log in
 
-## Controls
+On your phone open Discord, then **Scan QR Code** in the settings, and scan the code
+on the TV. If Discord asks for a CAPTCHA, the TV shows a second code: scan that one with
+your phone's camera (same Wi-Fi) and solve it. Only scan codes on your own screen. Or open the address shown on the TV
+from a device on the same Wi-Fi and paste your token. Never share your token.
+
+## 🎮 Controls
 
 | Button | Action |
 |---|---|
-| D-pad / left stick | Move and select |
-| Cross | Open / type |
-| Circle | Back |
-| Triangle | Type a message |
-| Square | Refresh |
+| 🕹️ D-pad / left stick | Move and select |
+| ✖️ Cross | Open / type |
+| ⭕ Circle | Back |
+| 🔺 Triangle | Type a message |
+| 🟪 Square | Refresh |
 | R2 | Reply |
 | L2 | Newest message |
 | L1 / R1 | Previous / next chat |
-| Options | Settings |
+| ☰ Options | Settings |
 
-## Credits
+## 🔄 Updates
 
-[ps5-payload-dev](https://github.com/ps5-payload-dev),
-[QR Code generator](https://www.nayuki.io/page/qr-code-generator-library) by Project Nayuki (MIT),
-[Inter](https://github.com/rsms/inter) font ([license](assets/FONT-LICENSE.txt))
+PadChat asks before installing. A `.ffpfsc` install becomes a `PPSA09999` folder on
+its first update. The previous version is kept in `/data/padchat-update/`.
+
+Your login, settings, themes and log are in `/data/padchat/` (in the app's own
+storage if `/data` cannot be written), so updates keep them.
+
+## 🛠️ Problems
+
+Send `/data/padchat/padchat.log` and `/data/padchat-update.log`, your firmware and
+your ShadowMount+ version. Check logs before sharing them.
+
+## 🔧 For developers
+
+See the top of `build.sh`. `tools/test_updater.sh` tests the updater on a PC.
+A release needs a `vX.Y.Z` tag, `PPSA09999.zip` (the updater downloads this one),
+the source zip, and optionally `PPSA09999.ffpfsc`.
+
+## 📄 License
+
+GPL-3.0. See `LICENSE-GPL3` and [CREDITS.md](CREDITS.md).
