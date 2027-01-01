@@ -73,8 +73,9 @@ static int qr_finish(EVP_PKEY *key, const char *ticket) {
 
 /* One QR code, from connect to expiry. Returns -1 to stop trying. */
 static int qr_session(EVP_PKEY *key) {
+    void plog(const char *fmt, ...);
     CURL *c = curl_easy_init();
-    if (!c) return 0;
+    if (!c) { plog("qr: curl_easy_init failed"); return 0; }
     console_curl_setup(c);
     struct curl_slist *h = curl_slist_append(NULL, "Origin: https://discord.com");
     curl_easy_setopt(c, CURLOPT_URL, "wss://remote-auth-gateway.discord.gg/?v=2");
@@ -85,21 +86,31 @@ static int qr_session(EVP_PKEY *key) {
     curl_easy_setopt(c, CURLOPT_USERAGENT, "PadChat/0.2 (PS5 homebrew; +unofficial)");
     if (access(CA_FILE, R_OK) == 0) curl_easy_setopt(c, CURLOPT_CAINFO, CA_FILE);
 
-    int result = 0, connected = curl_easy_perform(c) == CURLE_OK;
+    CURLcode con = curl_easy_perform(c);
+    long http_status = 0, os_err = 0;
+    curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &http_status);
+    curl_easy_getinfo(c, CURLINFO_OS_ERRNO, &os_err);
+    plog("qr: connect %d (%s), HTTP %ld, errno %ld", (int)con, curl_easy_strerror(con), http_status, os_err);
+    int result = 0, connected = con == CURLE_OK;
     char msg[8192], out[1024];
     size_t len = 0;
     Uint32 start = SDL_GetTicks(), beat = start, every = 30000;
     while (connected && !atomic_load(&g_quit) && !atomic_load(&g_got_token)
            && SDL_GetTicks() - start < 180000) {
         if (SDL_GetTicks() - beat >= every) {
-            if (!qr_send(c, "{\"op\":\"heartbeat\"}")) break;
+            if (!qr_send(c, "{\"op\":\"heartbeat\"}")) { plog("qr: heartbeat send failed"); break; }
             beat = SDL_GetTicks();
         }
         size_t got = 0;
         const struct curl_ws_frame *meta = NULL;
         CURLcode rc = curl_ws_recv(c, msg + len, sizeof msg - 1 - len, &got, &meta);
         if (rc == CURLE_AGAIN) { SDL_Delay(50); continue; }
-        if (rc != CURLE_OK || !meta || (meta->flags & CURLWS_CLOSE)) break;
+        if (rc != CURLE_OK || !meta) { plog("qr: receive failed %d (%s)", (int)rc, curl_easy_strerror(rc)); break; }
+        if (meta->flags & CURLWS_CLOSE) {
+            int code = got >= 2 ? ((unsigned char)msg[len] << 8) | (unsigned char)msg[len + 1] : 0;
+            plog("qr: server closed the connection, code %d", code);
+            break;
+        }
         if (!(meta->flags & (CURLWS_TEXT | CURLWS_CONT))) continue;
         len += got;
         if (meta->bytesleft || (meta->flags & CURLWS_CONT)) {
@@ -111,6 +122,7 @@ static int qr_session(EVP_PKEY *key) {
         J *j = j_parse(msg);
         const char *op = j_s(j, "op");
         int done = 0;
+        plog("qr: received %.32s", op);
         if (!strcmp(op, "hello")) {
             int ms = atoi(j_s(j, "heartbeat_interval"));
             if (ms >= 1000) every = (Uint32)ms;
@@ -154,6 +166,7 @@ static int qr_session(EVP_PKEY *key) {
             result = qr_finish(key, j_s(j, "ticket"));
             done = 1;
         } else if (!strcmp(op, "cancel")) done = 1;
+        if (done) plog("qr: session ends at %.32s", op);
         j_free(j);
         if (done) break;
     }
@@ -167,6 +180,8 @@ static void *qr_thread(void *arg) {
     int failed = 0;
     while (!atomic_load(&g_quit) && !atomic_load(&g_got_token)) {
         EVP_PKEY *key = EVP_PKEY_Q_keygen(NULL, NULL, "RSA", (size_t)2048);
+        void plog(const char *fmt, ...);
+        if (!key) plog("qr: RSA key generation failed");
         int r = key ? qr_session(key) : -1;
         EVP_PKEY_free(key);
         if (atomic_load(&g_got_token)) break;
