@@ -21,6 +21,8 @@ jobs:
         run: |
           git clone --depth 1 https://github.com/BlackBearRevived/ps5-native-app-boilerplate /tmp/boilerplate
           git clone --depth 1 https://github.com/ps5-payload-dev/sdk /tmp/sdk-src
+      - name: Build boilerplate tools
+        run: make -C /tmp/boilerplate PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk
       - name: Build
         env:
           PS5_PAYLOAD_SDK: /opt/ps5-payload-sdk
