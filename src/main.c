@@ -6,6 +6,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <errno.h>
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_image.h>
 #include <SDL2/SDL_ttf.h>
@@ -576,15 +577,46 @@ static TTF_Font *F, *FS, *FB, *FM, *FH; /* body, small, semibold, title, heading
 static int g_menu, g_cat, g_row, g_in_page, g_popup_sel, g_hint_x, g_maxscroll, g_lh = 27, running = 1;
 static int g_line_h(void) { return g_lh; }
 
+/* The font files are read into memory once: opening them by relative path through
+ * SDL failed on the console ("Invalid argument"). The bytes stay allocated,
+ * because SDL_ttf reads from them for as long as a font is open. */
+static void *read_asset(const char *name, int *len) {
+    void plog(const char *fmt, ...);
+    char path[64];
+    snprintf(path, sizeof path, "/app0/%s", name);
+    FILE *in = fopen(path, "rb");
+    if (!in) { plog("open %s failed: %s", path, strerror(errno)); return NULL; }
+    size_t cap = 4u << 20, n = 0, got;
+    char *data = malloc(cap);
+    while (data && (got = fread(data + n, 1, cap - n, in)) > 0) {
+        n += got;
+        if (n == cap) {
+            char *more = realloc(data, cap *= 2);
+            if (!more) free(data);
+            data = more;
+        }
+    }
+    if (data && (ferror(in) || !n)) { plog("read %s failed after %d bytes: %s", path, (int)n, strerror(errno)); free(data); data = NULL; }
+    fclose(in);
+    *len = (int)n;
+    return data;
+}
+
 static void load_fonts(void) {
+    void plog(const char *fmt, ...);
     static const int pct[] = {90, 100, 118};
-    static const struct { const char *file; int size; } f[] = {
-        {"assets/regular.otf", 19}, {"assets/regular.otf", 15}, {"assets/semibold.otf", 19},
-        {"assets/semibold.otf", 23}, {"assets/semibold.otf", 32}};
+    static const char *const files[] = {"assets/regular.otf", "assets/semibold.otf"};
+    static const struct { int file, size; } f[] = {{0, 19}, {0, 15}, {1, 19}, {1, 23}, {1, 32}};
+    static void *data[2];
+    static int len[2];
     TTF_Font **slot[] = {&F, &FS, &FB, &FM, &FH};
+    for (int i = 0; i < 2; i++)
+        if (!data[i]) data[i] = read_asset(files[i], &len[i]);
     for (int i = 0; i < 5; i++) {
+        int k = f[i].file;
         if (*slot[i]) TTF_CloseFont(*slot[i]);
-        *slot[i] = TTF_OpenFont(f[i].file, f[i].size * pct[S.size] / 100);
+        *slot[i] = data[k] ? TTF_OpenFontRW(SDL_RWFromConstMem(data[k], len[k]), 1, f[i].size * pct[S.size] / 100) : NULL;
+        if (data[k] && !*slot[i]) plog("font %s failed: %s", files[k], TTF_GetError());
     }
     g_lh = 27 * pct[S.size] / 100;
 }
