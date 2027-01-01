@@ -22,7 +22,8 @@
 
 | | |
 |---|---|
-| 💬 **Chat** | DMs and server text channels, with replies and pictures |
+| 💬 **Chat** | DMs and server text channels, with replies, mentions and pictures |
+| 👥 **Friends** | Send, accept and ignore friend requests |
 | 📱 **Login** | Scan a QR code, or paste a token |
 | ⌨️ **Keyboard** | The PS5's own on-screen keyboard |
 | 🎨 **Themes** | Make your own ([theme guide](THEMES.md)) |
@@ -51,17 +52,28 @@ from a device on the same Wi-Fi and paste your token. Never share your token.
 
 ## 🎮 Controls
 
+Everything is reached with the D-pad or left stick: left and right move between the
+server column, channel list, chat and people panel; up and down move inside one.
+
 | Button | Action |
 |---|---|
-| 🕹️ D-pad / left stick | Move and select |
-| ✖️ Cross | Open / type |
+| 🕹️ D-pad / left stick | Move between columns and items |
+| ✖️ Cross | Open. In chat: type, or actions on the selected message |
 | ⭕ Circle | Back |
 | 🔺 Triangle | Type a message |
-| 🟪 Square | Refresh |
+| 🟪 Square | Refresh or retry |
 | R2 | Reply |
 | L2 | Newest message |
-| L1 / R1 | Previous / next chat |
 | ☰ Options | Settings |
+
+## 👥 Friends and mentions
+
+Open **Direct Messages > Friends** to see friends, accept or ignore requests, or add
+someone by username. Select a person in the people panel for their profile card.
+The panel lists who wrote in the loaded messages, not every server member.
+
+Type `@username` or `#channel-name` and PadChat sends a real mention. Discord may
+demand a CAPTCHA for friend requests; PadChat cannot solve that one.
 
 ## 🔄 Updates
 
@@ -79,6 +91,7 @@ your ShadowMount+ version. Check logs before sharing them.
 ## 🔧 For developers
 
 See the top of `build.sh`. `tools/test_updater.sh` tests the updater on a PC.
+`tools/desktop/run.sh` runs the app on a PC against a fake Discord.
 A release needs a `vX.Y.Z` tag, `PPSA09999.zip` (the updater downloads this one),
 the source zip, and optionally `PPSA09999.ffpfsc`.
 

@@ -12,6 +12,7 @@
 #include <SDL2/SDL_ttf.h>
 #include <curl/curl.h>
 #include <ctype.h>
+#include <stdarg.h>
 #include <qrcodegen.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -30,8 +31,10 @@
 #endif
 
 #define CA_FILE    "assets/cacert.pem"
+#ifndef API_BASE /* the tests point these at a local stand-in */
 #define API_BASE   "https://discord.com/api/v10"
 #define CDN        "https://cdn.discordapp.com"
+#endif
 #define W 1920
 #define H 1080
 
@@ -45,11 +48,11 @@
 #include "theme.h"
 
 typedef struct { char id[24], name[128], icon[48]; } Guild;
-typedef struct { char id[24], name[128], avatar[48], user[24], username[64]; int category, pos; unsigned long long last; } Channel;
+typedef struct { char id[24], name[128], avatar[48], user[24], username[64]; int category /* 1 heading, 2 Friends */, pos, group; unsigned long long last; } Channel;
 #define MAX_PICS 4
 typedef struct { char url[600]; int w, h; } Pic; /* w, h: size on screen */
 typedef struct { char id[24], author[128], uid[24], avatar[48], reply[200], eprov[64], etitle[200], edesc[320], text[4096]; long long when;
-                 Pic pic[MAX_PICS]; int npics, height /* cached layout, 0 = not measured */; } Msg;
+                 Pic pic[MAX_PICS]; char username[64]; int npics, pings /* mentions you */, height /* cached layout, 0 = not measured */; } Msg;
 
 #define MAX_GUILDS 200
 #define MAX_CHANNELS 500
@@ -63,282 +66,31 @@ static char g_error[160], g_draft[8192], g_open_id[24], g_open_name[128];
 
 typedef enum { ST_LOGIN, ST_APP } AppState;
 static AppState g_state = ST_LOGIN;
-enum { F_RAIL, F_LIST, F_CHAT };
-static int g_focus = F_RAIL, g_rail = 0 /* 0 = DMs */, g_shown = 0, g_sel = 0, g_scroll = 0, g_typing = 0;
-
-/* --------------------------------- network ------------------------------- */
-struct Buf { char *data; size_t len; };
-static size_t curl_collect(char *ptr, size_t sz, size_t n, void *ud) {
-    struct Buf *b = ud; size_t add = sz * n;
-    if (b->len + add > 8u << 20 || !add) return 0;
-    char *g = realloc(b->data, b->len + add + 1);
-    if (!g) return 0;
-    b->data = g; memcpy(g + b->len, ptr, add); b->len += add; g[b->len] = 0;
-    return add;
-}
-static long http(const char *url, struct curl_slist *hdr, const char *body, struct Buf *buf) {
-    CURL *c = curl_easy_init();
-    if (!c) return 0;
-    console_curl_setup(c);
-    curl_easy_setopt(c, CURLOPT_URL, url);
-    curl_easy_setopt(c, CURLOPT_HTTPHEADER, hdr);
-    curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, curl_collect);
-    curl_easy_setopt(c, CURLOPT_WRITEDATA, buf);
-    curl_easy_setopt(c, CURLOPT_TIMEOUT, 15L);
-    curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
-    curl_easy_setopt(c, CURLOPT_USERAGENT, "PadChat/0.2 (PS5 homebrew; +unofficial)");
-    if (access(CA_FILE, R_OK) == 0) curl_easy_setopt(c, CURLOPT_CAINFO, CA_FILE);
-    if (!hdr) curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); /* never with the token */
-    if (body) curl_easy_setopt(c, CURLOPT_POSTFIELDS, body);
-    long status = 0;
-    if (curl_easy_perform(c) == CURLE_OK) curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &status);
-    curl_easy_cleanup(c);
-    return status;
-}
-/* Returns parsed JSON (caller j_free's) or NULL with g_error set. */
-static J *api(const char *path, const char *body) {
-    static Uint32 last;
-    char url[512], auth[300];
-    snprintf(url, sizeof url, API_BASE "%s", path);
-    snprintf(auth, sizeof auth, "Authorization: %s", g_token);
-    g_error[0] = 0;
-    for (int attempt = 0; attempt < 3; attempt++) {
-        if (last && SDL_GetTicks() - last < 400) SDL_Delay(400 - (SDL_GetTicks() - last));
-        last = SDL_GetTicks();
-        struct curl_slist *h = curl_slist_append(NULL, auth);
-        h = curl_slist_append(h, "Content-Type: application/json");
-        struct Buf b = {0};
-        long st = http(url, h, body, &b);
-        curl_slist_free_all(h);
-        J *j = j_parse(b.data);
-        free(b.data);
-        if (st >= 200 && st < 300 && j) return j;
-        double wait = atof(j_s(j, "retry_after"));
-        j_free(j);
-        if (st == 429 && wait <= 10) { SDL_Delay((Uint32)(wait * 1000) + 100); continue; }
-        if (st == 401) { unlink(TOKEN_FILE); snprintf(g_error, sizeof g_error, "Token rejected. Restart PadChat to log in again."); }
-        else if (st == 403) snprintf(g_error, sizeof g_error, "You don't have access to this channel.");
-        else if (!st) snprintf(g_error, sizeof g_error, "Can't reach Discord. Check the connection.");
-        else snprintf(g_error, sizeof g_error, "Discord returned error %ld.", st);
-        return NULL;
-    }
-    snprintf(g_error, sizeof g_error, "Rate limited. Wait a moment.");
-    return NULL;
-}
+enum { F_RAIL, F_LIST, F_CHAT, F_PEOPLE };
+enum { V_CHAT, V_FRIENDS };
+static int g_focus = F_RAIL, g_view = V_CHAT, g_rail = 0 /* 0 = DMs */, g_shown = 0, g_sel = 0, g_scroll = 0, g_typing = 0;
+static int g_msg_sel = -1; /* -1: the message box */
+static char g_reply_id[24], g_reply_name[128], g_open_guild[24];
+static int g_open_group, g_rejected;
+static atomic_int g_quit, g_dirty;
+#define REFRESH_MS 5000
 #define COPY(dst, src) snprintf(dst, sizeof(dst), "%s", src)
 static const char *display_name(const J *u) {
     const char *n = j_s(u, "global_name");
     return *n ? n : j_s(u, "username");
 }
 
-static void load_home(void) {
-    J *me = api("/users/@me", NULL);
-    if (me) { COPY(g_me_name, display_name(me)); COPY(g_me_username, j_s(me, "username")); COPY(g_me_id, j_s(me, "id")); COPY(g_me_avatar, j_s(me, "avatar")); }
-    j_free(me);
-    J *a = api("/users/@me/guilds", NULL);
-    g_guild_count = 0;
-    for (J *o = a ? a->child : NULL; o && g_guild_count < MAX_GUILDS; o = o->next) {
-        Guild *g = &g_guilds[g_guild_count++];
-        COPY(g->id, j_s(o, "id")); COPY(g->name, j_s(o, "name")); COPY(g->icon, j_s(o, "icon"));
-    }
-    j_free(a);
-}
-
-static int by_pos(const void *a, const void *b) { const Channel *x = a, *y = b; return x->pos - y->pos; }
-static int by_recent(const void *a, const void *b) { const Channel *x = a, *y = b; return (x->last < y->last) - (x->last > y->last); }
-
-/* slot 0 loads DMs, otherwise the server at slot - 1 (grouped by category) */
-static void load_list(int slot) {
-    static Channel raw[MAX_CHANNELS], cats[100];
-    static char parent[MAX_CHANNELS][24];
-    char path[128] = "/users/@me/channels";
-    if (slot) snprintf(path, sizeof path, "/guilds/%s/channels", g_guilds[slot - 1].id);
-    g_shown = slot; g_channel_count = 0; g_sel = 0;
-    J *a = api(path, NULL);
-    int n = 0, nc = 0;
-    for (J *o = a ? a->child : NULL; o && n < MAX_CHANNELS; o = o->next) {
-        Channel c = {0};
-        int type = atoi(j_s(o, "type"));
-        COPY(c.id, j_s(o, "id")); COPY(c.name, j_s(o, "name")); c.pos = atoi(j_s(o, "position"));
-        if (slot && type == 4) { if (nc < 100) { c.category = 1; cats[nc++] = c; } continue; }
-        if (slot && type != 0 && type != 5) continue;
-        if (!slot) {
-            J *r = j_get(o, "recipients"), *u = r ? r->child : NULL;
-            c.last = strtoull(j_s(o, "last_message_id"), NULL, 10);
-            if (type == 1 && u) { COPY(c.name, display_name(u)); COPY(c.user, j_s(u, "id")); COPY(c.avatar, j_s(u, "avatar")); COPY(c.username, j_s(u, "username")); }
-            else if (!c.name[0]) COPY(c.name, u ? display_name(u) : "Group chat");
-        }
-        COPY(parent[n], j_s(o, "parent_id"));
-        c.category = 0; raw[n++] = c;
-    }
-    j_free(a);
-    if (!slot) { qsort(raw, n, sizeof *raw, by_recent); memcpy(g_channels, raw, n * sizeof *raw); g_channel_count = n; return; }
-    qsort(cats, nc, sizeof *cats, by_pos);
-    for (int k = -1; k < nc; k++) {
-        int start = g_channel_count;
-        if (k >= 0 && g_channel_count < MAX_CHANNELS) g_channels[g_channel_count++] = cats[k];
-        int first = g_channel_count;
-        for (int i = 0; i < n && g_channel_count < MAX_CHANNELS; i++)
-            if (!strcmp(parent[i], k < 0 ? "" : cats[k].id)) g_channels[g_channel_count++] = raw[i];
-        qsort(g_channels + first, g_channel_count - first, sizeof *raw, by_pos);
-        if (k >= 0 && g_channel_count == first) g_channel_count = start; /* empty category */
-    }
-    while (g_sel < g_channel_count - 1 && g_channels[g_sel].category) g_sel++;
-}
-
-/* Replaces <@id> with @name using the message's mentions list. */
-static void add_text(Msg *m, const char *s, const J *mentions) {
-    size_t n = strlen(m->text);
-    while (*s && n + 140 < sizeof m->text) {
-        if (s[0] == '<' && s[1] == '@') {
-            const char *id = s + 2 + (s[2] == '!'), *end = strchr(id, '>');
-            J *u = mentions ? mentions->child : NULL;
-            while (u && end && (strlen(j_s(u, "id")) != (size_t)(end - id) || strncmp(j_s(u, "id"), id, end - id))) u = u->next;
-            if (u && end) { n += snprintf(m->text + n, 130, "@%s", display_name(u)); s = end + 1; continue; }
-        }
-        m->text[n++] = *s++; m->text[n] = 0;
-    }
-}
-static long long to_min(int y, int m, int d, int hh, int mm);
-static int g_msg_sel = -1; /* -1: none selected */
-static char g_reply_id[24], g_reply_name[128];
-#define REFRESH_MS 5000
-static unsigned g_msg_gen;     /* bumped by every full load, so older replies are dropped */
-static Uint32 g_refresh_at;    /* when the next automatic refresh is due */
-static int g_load_failed;
-static int g_has_older, g_want_older;
-#define MEDIA_PROXY ".discordapp.net/"
-/* Adds an inline picture from an attachment or image embed; 0 if it can't be shown. */
-static int add_pic(Msg *m, const J *o) {
-    const char *u = j_s(o, "proxy_url");
-    int w = atoi(j_s(o, "width")), h = atoi(j_s(o, "height"));
-    const char *host = strncmp(u, "https://", 8) ? NULL : strstr(u + 8, MEDIA_PROXY);
-    if (m->npics >= MAX_PICS || w <= 0 || h <= 0 || !host || host > strchr(u + 8, '/') || strlen(u) > 520) return 0;
-    Pic *p = &m->pic[m->npics++];
-    snprintf(p->url, sizeof p->url, "%s", u); /* sized and made PNG in fit_pics */
-    p->w = w; p->h = h;
-    return 1;
-}
-/* One picture is shown large, several as a two-column grid. */
-static void fit_pics(Msg *m) {
-    int mw = m->npics > 1 ? 260 : 520, mh = m->npics > 1 ? 200 : 320;
-    for (int i = 0; i < m->npics; i++) {
-        Pic *p = &m->pic[i];
-        double k = 1, kw = (double)mw / p->w, kh = (double)mh / p->h;
-        if (kw < k) k = kw;
-        if (kh < k) k = kh;
-        p->w = (int)(p->w * k); p->h = (int)(p->h * k);
-        if (p->w < 1) p->w = 1;
-        if (p->h < 1) p->h = 1;
-        size_t n = strlen(p->url);
-        const char *sep = p->url[n - 1] == '?' || p->url[n - 1] == '&' ? "" : strchr(p->url, '?') ? "&" : "?";
-        snprintf(p->url + n, sizeof p->url - n, "%sformat=png&width=%d&height=%d", sep, p->w, p->h);
-    }
-}
-/* Discord sends newest first; out[] ends up oldest first. */
-static int parse_page(Msg *out, const J *a) {
-    int count = 0;
-    for (J *o = a ? a->child : NULL; o && count < PAGE_MSGS; o = o->next) {
-        Msg *m = &out[count++];
-        memset(m, 0, sizeof *m);
-        J *u = j_get(o, "author");
-        COPY(m->id, j_s(o, "id")); COPY(m->author, display_name(u)); COPY(m->uid, j_s(u, "id")); COPY(m->avatar, j_s(u, "avatar"));
-        int y, mo, d, hh, mm;
-        J *ref = j_get(o, "referenced_message"), *em = j_get(o, "embeds");
-        if (ref && ref->type == 'o') snprintf(m->reply, sizeof m->reply, "@%.60s  %.120s", display_name(j_get(ref, "author")), j_s(ref, "content"));
-        for (char *q = m->reply; *q; q++) if (*q == '\n') *q = ' ';
-        if (em && em->child) { COPY(m->eprov, j_s(j_get(em->child, "provider"), "name")); COPY(m->etitle, j_s(em->child, "title")); COPY(m->edesc, j_s(em->child, "description")); }
-        if (sscanf(j_s(o, "timestamp"), "%d-%d-%dT%d:%d", &y, &mo, &d, &hh, &mm) == 5) {
-            m->when = to_min(y, mo, d, hh, mm);
-        }
-        add_text(m, j_s(o, "content"), j_get(o, "mentions"));
-        J *att = j_get(o, "attachments");
-        for (J *f = att ? att->child : NULL; f; f = f->next) {
-            if (!strncmp(j_s(f, "content_type"), "image/", 6) && add_pic(m, f)) continue;
-            add_text(m, m->text[0] ? "\n[file] " : "[file] ", NULL); add_text(m, j_s(f, "filename"), NULL);
-        }
-        for (J *x = em ? em->child : NULL; x; x = x->next) /* links that are just a picture */
-            if (!strcmp(j_s(x, "type"), "image")) add_pic(m, j_get(x, "thumbnail"));
-        fit_pics(m);
-        if (!m->text[0] && !m->etitle[0] && !m->npics) add_text(m, "[embed, sticker or system message]", NULL);
-    }
-    for (int i = 0, k = count - 1; i < k; i++, k--) { static Msg t; t = out[i]; out[i] = out[k]; out[k] = t; }
-    return count;
-}
-static Msg g_page[PAGE_MSGS];
-static void set_messages(const J *a) {
-    g_msg_count = parse_page(g_msgs, a);
-    g_has_older = g_msg_count == PAGE_MSGS;
-}
-/* Puts the latest page under whatever older history is already loaded. */
-static void merge_latest(const J *a) {
-    int n = parse_page(g_page, a), keep = 0;
-    if (n == PAGE_MSGS) {
-        unsigned long long first = strtoull(g_page[0].id, NULL, 10);
-        while (keep < g_msg_count && strtoull(g_msgs[keep].id, NULL, 10) < first) keep++;
-        if (keep == g_msg_count) keep = 0; /* no overlap: there may be a gap, start over */
-    }
-    if (!keep) g_has_older = n == PAGE_MSGS;
-    int drop = keep + n - MAX_MSGS;
-    if (drop > 0) {
-        memmove(g_msgs, g_msgs + drop, (keep - drop) * sizeof *g_msgs);
-        keep -= drop; g_has_older = 1; g_msgs[0].height = 0;
-    }
-    memcpy(g_msgs + keep, g_page, n * sizeof *g_msgs);
-    g_msg_count = keep + n;
-}
-static void load_messages(void) {
-    char path[128];
-    snprintf(path, sizeof path, "/channels/%s/messages?limit=%d", g_open_id, PAGE_MSGS);
-    g_want_older = 0; g_msg_count = 0; g_scroll = 0; g_msg_sel = -1; g_msg_gen++;
-    J *a = api(path, NULL);
-    g_load_failed = !a;
-    set_messages(a);
-    j_free(a);
-    g_refresh_at = SDL_GetTicks() + REFRESH_MS;
-}
-static void load_older(void) {
-    int room = MAX_MSGS - g_msg_count, limit = room < PAGE_MSGS ? room : PAGE_MSGS;
-    if (!g_has_older || !g_msg_count || limit <= 0) return;
-    char path[160];
-    snprintf(path, sizeof path, "/channels/%s/messages?limit=%d&before=%s", g_open_id, limit, g_msgs[0].id);
-    J *a = api(path, NULL);
-    if (!a) return;
-    int n = parse_page(g_page, a);
-    j_free(a);
-    g_has_older = n == limit;
-    if (!n) return;
-    memmove(g_msgs + n, g_msgs, g_msg_count * sizeof *g_msgs);
-    memcpy(g_msgs, g_page, n * sizeof *g_msgs);
-    g_msg_count += n;
-    g_msgs[n].height = 0; /* it may no longer need a date line or name */
-    if (g_msg_sel >= 0) g_msg_sel += n - 1; /* step up onto the newest of the older ones */
-}
-static void send_message(const char *text) {
-    char path[128], *body = malloc(strlen(text) * 6 + 160);
-    if (!body) return;
-    size_t o = sprintf(body, "{\"content\":\"");
-    for (const unsigned char *s = (const unsigned char *)text; *s; s++) {
-        if (*s == '"' || *s == '\\') { body[o++] = '\\'; body[o++] = *s; }
-        else if (*s < 0x20) o += sprintf(body + o, "\\u%04x", *s);
-        else body[o++] = *s;
-    }
-    o += sprintf(body + o, "\"");
-    if (g_reply_id[0]) sprintf(body + o, ",\"message_reference\":{\"message_id\":\"%s\",\"fail_if_not_exists\":false}}", g_reply_id);
-    else strcpy(body + o, "}");
-    snprintf(path, sizeof path, "/channels/%s/messages", g_open_id);
-    J *r = api(path, body);
-    free(body);
-    if (r) { g_draft[0] = 0; g_reply_id[0] = 0; load_messages(); }
-    j_free(r);
-}
+#include "net.h"
+#include "mention.h"
+#include "data.h"
 
 /* ------------------- images: downloaded on a worker thread ---------------- */
 #define MAX_IMG 384
-typedef struct { char url[600]; SDL_Surface *surf; SDL_Texture *tex; int state, pic; Uint32 used; } Img; /* 0 free 1 want 2 busy 3 ready */
+#define IMG_WORKERS 3
+/* state: 0 free, 1 wanted, 2 downloading, 3 finished */
+typedef struct { char url[600]; SDL_Surface *surf; SDL_Texture *tex; int state, pic, fails; Uint32 used, retry_at; } Img;
 static Img g_img[MAX_IMG];
 static pthread_mutex_t g_img_lock = PTHREAD_MUTEX_INITIALIZER;
-static atomic_int g_quit, g_dirty;
 
 static SDL_Surface *circle_mask(SDL_Surface *in, float round) {
     SDL_Surface *s = SDL_ConvertSurfaceFormat(in, SDL_PIXELFORMAT_ARGB8888, 0);
@@ -360,83 +112,37 @@ static SDL_Surface *circle_mask(SDL_Surface *in, float round) {
 }
 static void *image_thread(void *arg) {
     (void)arg;
-    while (!atomic_load(&g_quit)) {
+    CURL *c = curl_easy_init(); /* reused: one connection for many pictures */
+    while (c && !atomic_load(&g_quit)) {
         int k = -1, pic = 0; char url[600];
         pthread_mutex_lock(&g_img_lock);
-        for (int i = 0; i < MAX_IMG; i++) if (g_img[i].state == 1) { k = i; g_img[i].state = 2; pic = g_img[i].pic; COPY(url, g_img[i].url); break; }
+        for (int i = 0; i < MAX_IMG; i++) /* what was on screen last goes first */
+            if (g_img[i].state == 1 && (k < 0 || g_img[i].used > g_img[k].used)) k = i;
+        if (k >= 0) { g_img[k].state = 2; pic = g_img[k].pic; COPY(url, g_img[k].url); }
         pthread_mutex_unlock(&g_img_lock);
         if (k < 0) { SDL_Delay(30); continue; }
         struct Buf b = {0};
         SDL_Surface *s = NULL;
-        if (http(url, NULL, NULL, &b) == 200) { /* the CDN never gets the token */
+        long st = http_on(c, NULL, url, NULL, NULL, &b); /* the CDN never gets the token */
+        if (st == 200 && b.len) {
             s = IMG_Load_RW(SDL_RWFromConstMem(b.data, (int)b.len), 1);
             if (s && !pic) s = circle_mask(s, strstr(url, "/icons/") ? 0.55f : 1.0f);
         }
         free(b.data);
         pthread_mutex_lock(&g_img_lock);
         g_img[k].surf = s; g_img[k].state = 3;
+        if (!s) { /* try again later, waiting longer each time */
+            if (g_img[k].fails < 5) g_img[k].fails++;
+            g_img[k].retry_at = SDL_GetTicks() + (st >= 400 && st < 500 ? 600000u : 2000u << g_img[k].fails);
+        }
         pthread_mutex_unlock(&g_img_lock);
         atomic_store(&g_dirty, 1);
     }
+    if (c) curl_easy_cleanup(c);
     return NULL;
 }
 #include "update.h"
 
-/* ------------- auto refresh: fetched on a worker, applied on the main loop -- */
-enum { RF_IDLE, RF_BUSY, RF_DONE };
-static atomic_int g_rf;
-static struct { char url[512], auth[300], channel[24]; unsigned gen; long status; J *json; } RF;
-
-static void *refresh_thread(void *arg) {
-    (void)arg;
-    struct curl_slist *h = curl_slist_append(NULL, RF.auth);
-    struct Buf b = {0};
-    RF.status = http(RF.url, h, NULL, &b);
-    curl_slist_free_all(h);
-    RF.json = j_parse(b.data);
-    free(b.data);
-    atomic_store(&g_rf, RF_DONE);
-    return NULL;
-}
-static void refresh_apply(void) {
-    int ok = RF.status >= 200 && RF.status < 300 && RF.json;
-    /* drop replies for a chat that was left or reloaded in the meantime */
-    if (RF.gen == g_msg_gen && !strcmp(RF.channel, g_open_id)) {
-        if (ok) {
-            char sel[24] = "";
-            if (g_msg_sel >= 0 && g_msg_sel < g_msg_count) COPY(sel, g_msgs[g_msg_sel].id);
-            merge_latest(RF.json);
-            g_msg_sel = -1; /* keep the same message selected, not the same row */
-            for (int i = 0; sel[0] && i < g_msg_count; i++)
-                if (!strcmp(g_msgs[i].id, sel)) g_msg_sel = i;
-            if (g_msg_sel < 0) g_scroll = 0;
-            if (g_load_failed) { g_load_failed = 0; g_error[0] = 0; }
-            atomic_store(&g_dirty, 1);
-        } else if (RF.status == 401) {
-            unlink(TOKEN_FILE); snprintf(g_error, sizeof g_error, "Token rejected. Restart PadChat to log in again.");
-            atomic_store(&g_dirty, 1);
-        } else if (RF.status == 429) {
-            double wait = atof(j_s(RF.json, "retry_after"));
-            if (wait > 0 && wait < 3600) g_refresh_at = SDL_GetTicks() + REFRESH_MS + (Uint32)(wait * 1000);
-        }
-    }
-    j_free(RF.json); RF.json = NULL;
-    atomic_store(&g_rf, RF_IDLE);
-}
-static void auto_refresh(void) {
-    int state = atomic_load(&g_rf);
-    if (state == RF_DONE) { refresh_apply(); return; }
-    if (state != RF_IDLE || g_state != ST_APP || !g_open_id[0]) return;
-    if (!SDL_TICKS_PASSED(SDL_GetTicks(), g_refresh_at) || access(TOKEN_FILE, F_OK)) return; /* no file: token rejected */
-    g_refresh_at = SDL_GetTicks() + REFRESH_MS;
-    snprintf(RF.url, sizeof RF.url, API_BASE "/channels/%s/messages?limit=%d", g_open_id, PAGE_MSGS);
-    snprintf(RF.auth, sizeof RF.auth, "Authorization: %s", g_token);
-    COPY(RF.channel, g_open_id); RF.gen = g_msg_gen;
-    pthread_t t;
-    atomic_store(&g_rf, RF_BUSY);
-    if (!pthread_create(&t, NULL, refresh_thread, NULL)) pthread_detach(t);
-    else atomic_store(&g_rf, RF_IDLE);
-}
 /* NULL while loading or if the download failed. */
 #define MAX_PIC_CACHE 48
 static SDL_Texture *cached(SDL_Renderer *r, const char *url, int pic) {
@@ -448,6 +154,7 @@ static SDL_Texture *cached(SDL_Renderer *r, const char *url, int pic) {
         Img *m = &g_img[i];
         if (m->state && !strncmp(m->url, url, key)) {
             m->used = SDL_GetTicks();
+            if (m->state == 3 && !m->surf && !m->tex && SDL_TICKS_PASSED(SDL_GetTicks(), m->retry_at)) m->state = 1;
             if (m->state == 3 && m->surf) { m->tex = SDL_CreateTextureFromSurface(r, m->surf); SDL_FreeSurface(m->surf); m->surf = NULL; }
             t = m->tex; k = -2; break;
         }
@@ -654,6 +361,19 @@ static void round_rect(SDL_Renderer *r, int x, int y, int w, int h, int rad, SDL
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_NONE);
 }
 static int text_w(TTF_Font *f, const char *s) { int w = 0, h = 0; TTF_SizeUTF8(f, s, &w, &h); return w; }
+/* Channel names are full of emoji and wide bars that would show as empty boxes. */
+static void tidy_name(char *s) {
+    char *o = s;
+    for (const unsigned char *p = (const unsigned char *)s; *p; ) {
+        int len = *p >= 0xF0 ? 4 : *p >= 0xE0 ? 3 : *p >= 0xC0 ? 2 : 1, have = 1;
+        Uint32 c = len == 1 ? *p : *p & (0x3F >> (len - 1));
+        while (have < len && (p[have] & 0xC0) == 0x80) c = c << 6 | (p[have++] & 63);
+        if (c == 0xFF5C || c == 0x2502 || c == 0x2503) *o++ = '|';
+        else if (c < 0x80 || (F && TTF_GlyphIsProvided32(F, c))) { memmove(o, p, have); o += have; }
+        p += have;
+    }
+    *o = 0;
+}
 static void text(SDL_Renderer *r, TTF_Font *f, const char *s, int x, int y, int maxw, SDL_Color c) {
     if (!*s) return;
     char cut[600];
@@ -676,22 +396,41 @@ static void text(SDL_Renderer *r, TTF_Font *f, const char *s, int x, int y, int 
     SDL_FreeSurface(su);
 }
 static int g_line_h(void);
+static SDL_Color mix(SDL_Color a, SDL_Color b, float t) {
+    return RGB((Uint8)(a.r + (b.r - a.r) * t), (Uint8)(a.g + (b.g - a.g) * t), (Uint8)(a.b + (b.b - a.b) * t));
+}
+/* One line of message text. *pill carries over when a long mention wraps. */
+static void draw_line(SDL_Renderer *r, const char *s, int x, int y, int *pill) {
+    SDL_Color plain = strncmp(s, "http", 4) ? TEXT : ACCENT;
+    while (*s) {
+        if (*s == MARK_ON) { *pill = 1; s++; continue; }
+        if (*s == MARK_OFF) { *pill = 0; s++; continue; }
+        char part[600]; size_t n = 0;
+        while (*s && *s != MARK_ON && *s != MARK_OFF && n < sizeof part - 1) part[n++] = *s++;
+        part[n] = 0;
+        int w = text_w(F, part);
+        if (*pill) round_rect(r, x - 2, y, w + 4, g_line_h() - 2, 5, mix(BG_CHAT, ACCENT, .32f));
+        text(r, F, part, x, y, 0, *pill ? mix(ACCENT, TEXT, .55f) : plain);
+        x += w;
+    }
+}
 /* Word wraps s; returns line count. Draws only when r is set. */
 static int wrap(SDL_Renderer *r, const char *s, int x, int y, int maxw, int max) {
-    int lines = 0;
+    int lines = 0, pill = 0;
     while (*s && lines < max) {
-        char line[600]; size_t n = 0, brk = 0;
+        char line[600], seen[600]; size_t n = 0, brk = 0;
         while (s[n] && s[n] != '\n' && n < sizeof line - 5) {
             size_t m = n + 1;
             while ((s[m] & 0xC0) == 0x80) m++;
             memcpy(line, s, m); line[m] = 0;
-            if (text_w(F, line) > maxw) { if (brk) n = brk; break; }
+            strip_marks(line, seen, sizeof seen); /* marks take no room */
+            if (text_w(F, seen) > maxw) { if (brk) n = brk; break; }
             if (s[n] == ' ') brk = n;
             n = m;
         }
         if (!n && s[n] != '\n') n = 1;
         memcpy(line, s, n); line[n] = 0;
-        if (r) text(r, F, line, x, y + lines * g_line_h(), 0, strncmp(line, "http", 4) ? TEXT : ACCENT);
+        if (r) draw_line(r, line, x, y + lines * g_line_h(), &pill);
         lines++; s += n;
         if (*s == '\n' || *s == ' ') s++;
     }
@@ -733,9 +472,6 @@ static float seg(float px, float py, float ax, float ay, float bx, float by) {
     float vx = bx - ax, vy = by - ay, t = ((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy);
     t = t < 0 ? 0 : t > 1 ? 1 : t;
     return SDL_sqrtf((px - ax - t * vx) * (px - ax - t * vx) + (py - ay - t * vy) * (py - ay - t * vy));
-}
-static SDL_Color mix(SDL_Color a, SDL_Color b, float t) {
-    return RGB((Uint8)(a.r + (b.r - a.r) * t), (Uint8)(a.g + (b.g - a.g) * t), (Uint8)(a.b + (b.b - a.b) * t));
 }
 /* distance to a bar (|x| <= hw, |y| <= hh), negative inside */
 static float bar(float x, float y, float hw, float hh) {
@@ -784,20 +520,25 @@ static void icon(SDL_Renderer *r, int kind, int x0, int y0) {
     }
 }
 /* Controller hints, right-aligned in the chat header. g_hint_x is where they start. */
+static int hint_width(int k) { return k >= I_R2 ? text_w(FS, k == I_R2 ? "R2" : "L2") + 14 : 36; }
 static void hints(SDL_Renderer *r) {
-    static const struct { int icon; const char *label; } chat[] = {
-        {I_TRIANGLE, "Type"}, {I_R2, "Reply"}, {I_UPDOWN, "Select"}, {I_L2, "Newest"}, {I_SQUARE, "Refresh"}, {I_CIRCLE, "Back"}, {I_OPTIONS, "Settings"}},
-      list[] = {{I_CROSS, "Open"}, {I_LEFTRIGHT, "Column"}, {I_L1R1, "Prev / next"}, {I_OPTIONS, "Settings"}};
-    int n = g_focus == F_CHAT ? 7 : 4, x = W - 8;
+    struct { int icon; const char *label; } h[6]; int n = 0;
+    #define H_(i, l) (h[n].icon = (i), h[n].label = (l), n++)
+    if (g_focus == F_CHAT && g_view == V_FRIENDS) { H_(I_CROSS, "Open"); H_(I_LEFTRIGHT, "Tabs"); H_(I_SQUARE, "Refresh"); }
+    else if (g_focus == F_CHAT && g_msg_sel >= 0) { H_(I_CROSS, "Actions"); H_(I_R2, "Reply"); H_(I_CIRCLE, "Back"); H_(I_L2, "Newest"); }
+    else if (g_focus == F_CHAT) { H_(I_CROSS, "Type"); H_(I_UPDOWN, "Messages"); H_(I_R2, "Reply"); H_(I_SQUARE, "Refresh"); }
+    else if (g_focus == F_PEOPLE) { H_(I_CROSS, "Profile"); H_(I_CIRCLE, "Back"); }
+    else { H_(I_CROSS, "Open"); H_(I_UPDOWN, "Move"); H_(I_LEFTRIGHT, "Column"); }
+    H_(I_OPTIONS, "Settings");
+    int x = W - 8;
     for (int i = n - 1; i >= 0; i--) {
-        int k = g_focus == F_CHAT ? chat[i].icon : list[i].icon;
-        const char *label = g_focus == F_CHAT ? chat[i].label : list[i].label;
-        int iw = k == I_L1R1 ? text_w(FS, "L1 R1") + 14 : k >= I_R2 ? text_w(FS, "R2") + 14 : 36;
-        x -= iw + 6 + text_w(FS, label) + 14;
-        icon(r, k, x, TOP + 6);
-        text(r, FS, label, x + iw + 6, TOP + 16, 0, DIM);
+        int iw = hint_width(h[i].icon);
+        x -= iw + 6 + text_w(FS, h[i].label) + 14;
+        icon(r, h[i].icon, x, TOP + 6);
+        text(r, FS, h[i].label, x + iw + 6, TOP + 16, 0, DIM);
     }
     g_hint_x = x;
+    #undef H_
 }
 /* minutes since 1970 (UTC) <-> calendar, without relying on the console's locale */
 static long long to_min(int y, int m, int d, int hh, int mm) {
@@ -825,20 +566,32 @@ static void draw_top(SDL_Renderer *r) {
     fill(r, 0, 0, W, TOP, BG_RAIL);
     text(r, FS, t, (W - (text_w(FS, t) < 800 ? text_w(FS, t) : 800)) / 2, 8, 800, TEXT);
 }
+#include "social.h"
 static void draw_rail(SDL_Renderer *r) {
     fill(r, 0, TOP, RAIL, H - TOP, BG_RAIL);
     int vis = (BOXY - 8 - TOP - 22) / 52, first = g_rail > vis - 2 ? g_rail - (vis - 2) : 0;
     for (int i = first; i <= g_guild_count && i < first + vis; i++) {
         int y = TOP + 8 + (i - first) * 52 + (i && !first ? 10 : 0), cur = g_focus == F_RAIL && i == g_rail, open = i == g_shown;
-        if (cur) { round_rect(r, 10, y - 4, 52, 52, 17, TEXT); round_rect(r, 12, y - 2, 48, 48, 15, BG_RAIL); }
+        if (cur) focus_ring(r, 13, y - 1, 46, 46, 15, BG_RAIL);
         if (cur || open) round_rect(r, -4, y + (open ? 4 : 12), 8, open ? 36 : 20, 4, TEXT);
         if (!i) {
             SDL_Color ink = open ? RGB(255,255,255) : TEXT;
             round_rect(r, 14, y, 44, 44, 14, open ? ACCENT : BG_CHAT);
             text(r, FB, "DM", 36 - text_w(FB, "DM") / 2, y + 10, 0, ink);
+            badge(r, incoming_count(), 54, y + 36);
             if (!first) fill(r, 20, y + 52, 32, 2, LINE);
         } else { Guild *g = &g_guilds[i - 1]; avatar(r, "icons", g->id, g->icon, g->name, 14, y, 44); }
     }
+}
+/* The name of the highlighted server, since icons alone are hard to tell apart. */
+static void draw_rail_tip(SDL_Renderer *r) {
+    if (g_focus != F_RAIL) return;
+    int vis = (BOXY - 8 - TOP - 22) / 52, first = g_rail > vis - 2 ? g_rail - (vis - 2) : 0;
+    int y = TOP + 8 + (g_rail - first) * 52 + (g_rail && !first ? 10 : 0);
+    const char *name = g_rail ? g_guilds[g_rail - 1].name : "Direct Messages";
+    int w = text_w(FB, name) + 28; if (w > 400) w = 400;
+    box(r, RAIL + 10, y + 3, w, 38, 8, BG_INPUT);
+    text(r, FB, name, RAIL + 24, y + 11, w - 28, TEXT);
 }
 static void draw_list(SDL_Renderer *r) {
     fill(r, RAIL, TOP, CHAT_X - RAIL, H - TOP, BG_SIDE);
@@ -850,13 +603,26 @@ static void draw_list(SDL_Renderer *r) {
     for (int i = first; i < g_channel_count && i < first + vis; i++) {
         Channel *c = &g_channels[i];
         int y = top + (i - first) * rowh;
-        if (c->category) { text(r, FS, c->name, RAIL + 16, y + 13, 270, DIM); continue; }
-        int open = !strcmp(c->id, g_open_id), cur = g_focus == F_LIST && i == g_sel;
-        if (cur || open) round_rect(r, RAIL + 8, y + 1, 284, rowh - 2, 8, BG_RAISE);
-        if (cur) round_rect(r, RAIL + 8, y + 8, 4, rowh - 16, 2, ACCENT);
+        if (c->category == 1) { text(r, FS, c->name, RAIL + 16, y + 13, 270, DIM); continue; }
+        int open = c->category == 2 ? g_view == V_FRIENDS : g_view == V_CHAT && !strcmp(c->id, g_open_id);
+        int cur = g_focus == F_LIST && i == g_sel;
+        if (cur) focus_ring(r, RAIL + 11, y + 3, 278, rowh - 6, 8, BG_RAISE);
+        else if (open) round_rect(r, RAIL + 8, y + 1, 284, rowh - 2, 8, BG_RAISE);
         SDL_Color col = cur || open ? TEXT : DIM;
         if (g_shown) { text(r, FM, "#", RAIL + 18, y + 3, 0, DIM); text(r, FB, c->name, RAIL + 46, y + 6, 236, col); }
+        else if (c->category == 2) {
+            round_rect(r, RAIL + 27, y + 10, 14, 14, 7, col); /* a little person */
+            round_rect(r, RAIL + 22, y + 25, 24, 13, 6, col);
+            text(r, FB, c->name, RAIL + 62, y + 11, 180, col);
+            badge(r, incoming_count(), CHAT_X - 34, y + rowh / 2);
+        }
         else { avatar(r, "avatars", c->user, c->avatar, c->name, RAIL + 18, y + 7, 32); text(r, FB, c->name, RAIL + 62, y + 11, 220, col); }
+    }
+    const Load *l = &g_lists[g_shown].load;
+    if (!g_lists[g_shown].n) {
+        int y = top + (g_shown ? 8 : 56);
+        if (l->state == L_FAILED) wrap(r, l->why, RAIL + 16, y, CHAT_X - RAIL - 32, 4);
+        else text(r, F, l->state == L_OK ? "No channels." : "Loading...", RAIL + 16, y, 260, DIM);
     }
 }
 /* Your name box spans the server column and the channel list, like Discord. */
@@ -927,22 +693,30 @@ static int message(SDL_Renderer *r, int i, int y, int right) {
     return h;
 }
 static const Channel *open_dm(void) {
-    if (g_shown) return NULL;
-    for (int i = 0; i < g_channel_count; i++)
-        if (!strcmp(g_channels[i].id, g_open_id)) return g_channels[i].user[0] ? &g_channels[i] : NULL;
+    if (g_open_guild[0]) return NULL;
+    const List *l = &g_lists[0];
+    for (int i = 0; i < l->n; i++)
+        if (!strcmp(l->ch[i].id, g_open_id)) return l->ch[i].user[0] ? &l->ch[i] : NULL;
     return NULL;
 }
+/* Server channels and group chats have the people panel. */
+#define PEOPLE_W 250
+static int has_people(void) { return g_view == V_CHAT && g_open_id[0] && (g_open_guild[0] || g_open_group); }
 static void draw_chat(SDL_Renderer *r) {
     const Channel *dm = open_dm();
-    const int right = W, top = TOP + 49, bottom = BOXY - 8;
+    const int right = has_people() ? W - PEOPLE_W : W, top = TOP + 49;
+    int waiting = 0;
+    for (int k = 0; k < MAX_PENDING; k++) waiting += g_pending[k].used && !strcmp(g_pending[k].channel, g_open_id);
+    const int bottom = BOXY - 8 - waiting * (g_lh + 4);
     fill(r, CHAT_X, TOP, W - CHAT_X, H - TOP, BG_CHAT);
-    int total = 0, welcome = g_open_id[0] && !g_has_older && !g_error[0] ? (dm ? 240 : 180) : 0;
+    int total = 0, welcome = g_open_id[0] && !g_has_older && g_chat.state == L_OK ? (dm ? 240 : 180) : 0;
     int more = g_has_older ? 40 : 0; /* note above the oldest loaded message */
     for (int i = 0; i < g_msg_count; i++) total += message(NULL, i, 0, right);
     g_maxscroll = total + welcome + more - (bottom - top);
     if (g_maxscroll < 0) g_maxscroll = 0;
     g_scroll = clampi(g_scroll, 0, g_maxscroll);
-    if (g_msg_sel >= 0 && g_msg_sel < g_msg_count) { /* keep the selection on screen */
+    if (g_msg_sel >= g_msg_count) g_msg_sel = g_msg_count - 1;
+    if (g_msg_sel >= 0) { /* keep the selection on screen */
         int below = 0, view = bottom - top;
         for (int i = g_msg_count - 1; i > g_msg_sel; i--) below += message(NULL, i, 0, right);
         int lo = below + message(NULL, g_msg_sel, 0, right) - view;
@@ -954,11 +728,19 @@ static void draw_chat(SDL_Renderer *r) {
     for (int i = g_msg_count - 1; i >= 0 && y > top; i--) {
         int h = message(NULL, i, 0, right);
         y -= h;
-        if (y < bottom && i == g_msg_sel) { fill(r, CHAT_X, y + 4, right - CHAT_X, h - 2, BG_RAISE); fill(r, CHAT_X, y + 4, 3, h - 2, ACCENT); }
-        if (y < bottom) message(r, i, y, right);
+        if (y >= bottom) continue;
+        if (g_msgs[i].pings) { /* mentions you: Discord's yellow stripe */
+            SDL_Color gold = RGB(240,178,50);
+            fill(r, CHAT_X, y + 4, right - CHAT_X, h - 2, mix(BG_CHAT, gold, .10f));
+            fill(r, CHAT_X, y + 4, 3, h - 2, gold);
+        }
+        if (i == g_msg_sel && g_focus == F_CHAT) focus_ring(r, CHAT_X + 8, y + 5, right - CHAT_X - 16, h - 4, 8,
+                                                            g_msgs[i].pings ? mix(BG_RAISE, RGB(240,178,50), .10f) : BG_RAISE);
+        message(r, i, y, right);
     }
     if (more && y > top) {
-        const char *note = g_msg_count < MAX_MSGS ? "Press Up for older messages" : "That's as far back as it goes. Square returns to the latest.";
+        const char *note = g_older_busy ? "Loading older messages..." : g_msg_count < MAX_MSGS ? "Press Up for older messages"
+                         : "That's as far back as it goes. Square returns to the latest.";
         text(r, FS, note, (CHAT_X + right) / 2 - text_w(FS, note) / 2, y - 28, 0, DIM);
     }
     if (welcome && y > top) {
@@ -971,14 +753,28 @@ static void draw_chat(SDL_Renderer *r) {
             snprintf(line, sizeof line, "This is the beginning of your direct message history with %s.", dm->name);
             text(r, F, line, x, y - 44, w, DIM);
         } else {
-            const char *mark = g_shown ? "#" : "@";
+            const char *mark = g_open_guild[0] ? "#" : "@";
             round_rect(r, x, y - 168, 68, 68, 34, BG_RAISE);
             text(r, FH, mark, x + 34 - text_w(FH, mark) / 2, y - 154, 0, TEXT);
-            snprintf(line, sizeof line, g_shown ? "Welcome to %s!" : "%s", g_open_name);
+            snprintf(line, sizeof line, g_open_guild[0] ? "Welcome to %s!" : "%s", g_open_name);
             text(r, FH, line, x, y - 88, w, TEXT);
-            snprintf(line, sizeof line, "This is the start of %s%s.", g_shown ? "the " : "your conversation with ", g_open_name);
+            snprintf(line, sizeof line, "This is the start of %s%s.", g_open_guild[0] ? "the " : "your conversation with ", g_open_name);
             text(r, F, line, x, y - 40, w, DIM);
         }
+    }
+    if (g_open_id[0] && !g_msg_count && g_chat.state != L_OK) {
+        const char *s = g_chat.state == L_FAILED ? g_chat.why : "Loading messages...";
+        text(r, F, s, (CHAT_X + right) / 2 - text_w(F, s) / 2, (top + bottom) / 2, right - CHAT_X - 40, DIM);
+    }
+    /* messages on their way out */
+    fill(r, CHAT_X, bottom, right - CHAT_X, H - bottom, BG_CHAT);
+    for (int k = 0, row = 0; k < MAX_PENDING; k++) {
+        if (!g_pending[k].used || strcmp(g_pending[k].channel, g_open_id)) continue;
+        char plain[400]; strip_marks(g_pending[k].shown, plain, sizeof plain);
+        for (char *q = plain; *q; q++) if (*q == '\n') *q = ' ';
+        int py = bottom + row++ * (g_lh + 4);
+        text(r, FS, "Sending...", CHAT_X + 16, py + 5, 0, DIM);
+        text(r, F, plain, CHAT_X + 100, py + 2, right - CHAT_X - 120, DIM);
     }
     /* header */
     fill(r, CHAT_X, TOP, W - CHAT_X, 48, BG_CHAT);
@@ -986,12 +782,11 @@ static void draw_chat(SDL_Renderer *r) {
     hints(r);
     int room = g_hint_x - CHAT_X - 72;
     if (dm) { avatar(r, "avatars", dm->user, dm->avatar, dm->name, CHAT_X + 16, TOP + 11, 26); text(r, FB, dm->name, CHAT_X + 52, TOP + 13, room, TEXT); }
-    else if (g_open_id[0]) { text(r, FM, g_shown ? "#" : "@", CHAT_X + 18, TOP + 10, 0, DIM); text(r, FB, g_open_name + 1, CHAT_X + 46, TOP + 13, room, TEXT); }
+    else if (g_open_id[0]) { text(r, FM, g_open_guild[0] ? "#" : "@", CHAT_X + 18, TOP + 10, 0, DIM); text(r, FB, g_open_name + 1, CHAT_X + 46, TOP + 13, room, TEXT); }
     else text(r, FB, "Pick a channel", CHAT_X + 16, TOP + 13, room, TEXT);
     /* message box */
-    fill(r, CHAT_X, bottom, right - CHAT_X, H - bottom, BG_CHAT);
-    box(r, CHAT_X + 8, BOXY, right - CHAT_X - 16, BOXH, 10, BG_INPUT);
-    if (g_focus == F_CHAT) round_rect(r, CHAT_X + 8, BOXY + 12, 4, BOXH - 24, 2, ACCENT);
+    if (g_focus == F_CHAT && g_msg_sel < 0) focus_ring(r, CHAT_X + 11, BOXY + 1, right - CHAT_X - 22, BOXH - 2, 10, BG_INPUT);
+    else box(r, CHAT_X + 8, BOXY, right - CHAT_X - 16, BOXH, 10, BG_INPUT);
     round_rect(r, CHAT_X + 24, BOXY + 16, 24, 24, 12, DIM); /* the + circle */
     fill(r, CHAT_X + 30, BOXY + 27, 12, 2, BG_INPUT);
     fill(r, CHAT_X + 35, BOXY + 22, 2, 12, BG_INPUT);
@@ -999,16 +794,18 @@ static void draw_chat(SDL_Renderer *r) {
     if (g_open_id[0]) snprintf(hint_, sizeof hint_, "Message %s", g_open_name);
     if (g_reply_id[0]) snprintf(hint_, sizeof hint_, "Replying to %s  (Back cancels)", g_reply_name);
     text(r, F, g_draft[0] ? g_draft : hint_, CHAT_X + 64, BOXY + 16, right - CHAT_X - 92, g_draft[0] ? TEXT : DIM);
-    if (g_error[0]) {
-        int w = text_w(FS, g_error) + 24;
+    const char *banner = g_error[0] ? g_error : g_chat.state == L_FAILED && g_msg_count ? "Connection trouble. Showing what was loaded, retrying..." : "";
+    if (banner[0]) {
+        int w = text_w(FS, banner) + 24; if (w > right - CHAT_X - 32) w = right - CHAT_X - 32;
         box(r, CHAT_X + 16, BOXY - 36, w, 30, 8, BG_SIDE);
-        text(r, FS, g_error, CHAT_X + 28, BOXY - 30, 0, strcmp(g_error, "Loading...") ? ERR : DIM);
+        text(r, FS, banner, CHAT_X + 28, BOXY - 30, w - 24, ERR);
     }
+    if (has_people()) { here_build(); draw_people(r, right); }
 }
 
 /* ------------------------- on-screen keyboard ---------------------------- */
 /* One keyboard, three uses: a message, a theme name, or a hex color. */
-enum { T_MESSAGE, T_THEME_NAME, T_HEX };
+enum { T_MESSAGE, T_THEME_NAME, T_HEX, T_FRIEND };
 static int g_type_for = T_MESSAGE;
 static char g_field[64];
 static void ask(int what, const char *title, const char *initial) {
@@ -1433,15 +1230,30 @@ static void render(SDL_Renderer *r) {
         pthread_mutex_unlock(&g_qr_lock);
         text(r, F, "In the Discord mobile app, open", 440, 340, 0, DIM);
         text(r, F, "Settings > Scan QR Code.", 440, 378, 0, DIM);
-        wrap(r, status, 440, 450, 560, 3);
+        wrap(r, status, 440, 450, 560, 4);
         text(r, F, "Or paste a token at (same Wi-Fi):", 440, 640, 0, DIM);
         text(r, F, g_login_url, 440, 680, 0, ACCENT);
-        /* without a Discord code, the QR opens the token page as before */
-        draw_qr(r, url[0] ? url : g_login_url, 1100, 330, 10);
-        text(r, F, strstr(url, "/captcha") ? "CAPTCHA page" : url[0] ? "Discord login" : "Token page", 1100, 800, 0, DIM);
+        if (url[0] || atomic_load(&g_qr_dead)) {
+            /* if Discord gave no code, the QR opens the token page instead */
+            draw_qr(r, url[0] ? url : g_login_url, 1100, 330, 10);
+            text(r, F, strstr(url, "/captcha") ? "CAPTCHA page" : url[0] ? "Discord login" : "Token page", 1100, 800, 0, DIM);
+        } else { /* a spinner, so nobody scans the wrong code while waiting */
+            int step = (int)(SDL_GetTicks() / 100 % 12);
+            for (int i = 0; i < 12; i++) {
+                float a = i * 6.2831853f / 12;
+                int age = (step - i + 12) % 12;
+                round_rect(r, 1270 + (int)(SDL_cosf(a) * 56), 500 + (int)(SDL_sinf(a) * 56), 18, 18, 9,
+                           mix(ACCENT, BG_SIDE, age / 13.0f));
+            }
+        }
     } else {
-        draw_top(r); draw_rail(r); draw_list(r); draw_user(r); draw_chat(r);
+        draw_top(r); draw_rail(r); draw_list(r); draw_user(r);
+        if (g_view == V_FRIENDS) { draw_friends(r, CHAT_X, W); g_hint_x = W; }
+        else draw_chat(r);
         fill(r, 0, TOP, W, 1, LINE); fill(r, RAIL, TOP, 1, BOXY - 8 - TOP, LINE); fill(r, CHAT_X, TOP, 1, H - TOP, LINE);
+        if (g_view == V_FRIENDS) { hints(r); if (g_error[0]) text(r, FS, g_error, CHAT_X + 32, H - 40, 900, ERR); }
+        draw_rail_tip(r);
+        if (P.open) draw_card(r);
         if (g_menu) draw_settings(r);
         if (popup_open()) draw_popup(r);
     }
@@ -1452,11 +1264,12 @@ static void render(SDL_Renderer *r) {
 
 /* ---------------------------------- input -------------------------------- */
 static void start_typing(void) {
-    if (g_open_id[0]) ask(T_MESSAGE, g_open_name, "");
+    if (g_open_id[0] && g_view == V_CHAT) ask(T_MESSAGE, g_open_name, "");
 }
 /* The keyboard was confirmed (desktop: Enter). */
 static void typed_done(void) {
-    if (g_type_for == T_MESSAGE) { if (g_draft[0]) send_message(g_draft); }
+    if (g_type_for == T_MESSAGE) { if (g_draft[0] && g_open_id[0] && send_message(g_draft)) g_draft[0] = 0; }
+    else if (g_type_for == T_FRIEND) { snprintf(g_friend_name, sizeof g_friend_name, "%s", g_field); g_friend_note[0] = 0; if (g_friend_name[0]) g_fsel = 1; }
     else ed_typed(g_type_for, g_field);
 }
 static void change(int id, int dir) {
@@ -1474,6 +1287,131 @@ static void change(int id, int dir) {
     case O_AUTOUP: S.updates = !S.updates; break;
     }
 }
+static void close_chat(void) {
+    cache_store();
+    g_msg_gen++; g_refreshing = g_older_busy = 0;
+    g_msg_count = 0; g_has_older = 0; g_scroll = 0; g_msg_sel = -1;
+    memset(&g_chat, 0, sizeof g_chat);
+}
+static void open_chat(const Channel *c, const char *guild) {
+    if (strcmp(g_open_id, c->id)) {
+        close_chat();
+        g_draft[0] = 0; g_reply_id[0] = 0; g_error[0] = 0; g_psel = 0;
+        COPY(g_open_id, c->id);
+        cache_restore(c->id);
+        if (g_unsent.text[0] && !strcmp(g_unsent.channel, c->id)) {
+            COPY(g_draft, g_unsent.text); COPY(g_reply_id, g_unsent.reply); g_unsent.text[0] = 0;
+        }
+    }
+    COPY(g_open_guild, guild); g_open_group = c->group;
+    snprintf(g_open_name, sizeof g_open_name, "%s%.120s", *guild ? "#" : "@", c->name);
+    if (*guild) roles_fetch(guild);
+    g_view = V_CHAT; g_focus = F_CHAT;
+    fetch_latest();
+}
+static void open_server(int slot) {
+    g_rail = slot;
+    if (g_shown != slot) list_show(slot);
+    if (g_lists[slot].load.state != L_LOADING) { if (g_lists[slot].load.state == L_FAILED) g_lists[slot].load.fails = 0; list_fetch(slot); }
+    g_focus = F_LIST;
+}
+static void open_entry(void) {
+    if (g_sel >= g_channel_count || g_channels[g_sel].category == 1) return;
+    Channel c = g_channels[g_sel];
+    if (c.category == 2) {
+        g_view = V_FRIENDS; g_focus = F_CHAT; g_fsel = -1; g_ftab = incoming_count() ? FT_PENDING : FT_ALL;
+        g_friend_note[0] = 0; g_error[0] = 0;
+        rel_fetch();
+    } else open_chat(&c, g_shown ? g_guilds[g_shown - 1].id : "");
+}
+/* Opens (or makes) the DM with someone. */
+static void dm_done(Job *j) {
+    if (!job_ok(j) || !j->json) { job_error(j, g_error, sizeof g_error); return; }
+    Channel c;
+    parse_channel(&c, j->json);
+    List *l = &g_lists[0];
+    int found = 0;
+    for (int i = 0; i < l->n; i++) found |= !strcmp(l->ch[i].id, c.id);
+    if (!found && l->n && l->n < MAX_CHANNELS) { /* newest first, under Friends */
+        Channel *more = realloc(l->ch, (l->n + 1) * sizeof *more);
+        if (more) { l->ch = more; memmove(more + 2, more + 1, (l->n - 1) * sizeof *more); more[1] = c; l->n++; }
+    }
+    g_error[0] = 0;
+    g_rail = 0; list_show(0);
+    for (int i = 0; i < g_channel_count; i++) if (!strcmp(g_channels[i].id, c.id)) g_sel = i;
+    open_chat(&c, "");
+}
+static void message_user(const char *id) {
+    Job *j = job_new("POST", dm_done, "/users/@me/channels");
+    if (!j) return;
+    char body[64]; snprintf(body, sizeof body, "{\"recipients\":[\"%s\"]}", id);
+    j->body = strdup(body); j->resend = 1; /* asking twice gives the same DM */
+    snprintf(g_error, sizeof g_error, "Opening conversation...");
+    job_submit(j);
+}
+static void mention(const char *username) {
+    if (!*username || !g_open_id[0]) return;
+    size_t n = strlen(g_draft);
+    snprintf(g_draft + n, sizeof g_draft - n, "%s@%s ", n && g_draft[n - 1] != ' ' ? " " : "", username);
+    g_view = V_CHAT; g_focus = F_CHAT; g_msg_sel = -1; g_scroll = 0;
+    start_typing();
+}
+static void reply(void) {
+    if (!g_open_id[0] || !g_msg_count || g_view != V_CHAT) return;
+    if (g_msg_sel < 0) g_msg_sel = g_msg_count - 1;
+    COPY(g_reply_id, g_msgs[g_msg_sel].id); COPY(g_reply_name, g_msgs[g_msg_sel].author);
+    g_focus = F_CHAT;
+    start_typing();
+}
+static void card_press(int b) {
+    if (b == SDL_CONTROLLER_BUTTON_B) { P.open = 0; return; }
+    if (b != SDL_CONTROLLER_BUTTON_A) return;
+    int a = P.act[P.sel];
+    if (P.menu) {
+        P.open = 0;
+        if (g_msg_sel < 0 || g_msg_sel >= g_msg_count) return;
+        Msg *m = &g_msgs[g_msg_sel];
+        if (a == A_REPLY) reply();
+        else if (a == A_PROFILE) profile_open(m->uid, m->author, m->username, m->avatar);
+        else if (a == A_MENTION) mention(m->username);
+        else if (a == A_NEWEST) { g_msg_sel = -1; g_scroll = 0; }
+        return;
+    }
+    switch (a) {
+    case A_MESSAGE: P.open = 0; message_user(P.id); break;
+    case A_ADD: friend_request(P.username); break;
+    case A_ACCEPT: friend_accept(P.id); break;
+    case A_IGNORE: friend_remove(P.id, "Request ignored."); break;
+    case A_CANCEL: friend_remove(P.id, "Request cancelled."); break;
+    case A_REMOVE: if (!P.confirm) P.confirm = 1; else { P.confirm = 0; friend_remove(P.id, "Friend removed."); } break;
+    case A_MENTION: P.open = 0; mention(P.username); break;
+    default: P.open = 0; break;
+    }
+}
+static void friends_move(int dx, int dy) {
+    static int rows[MAX_RELATIONS];
+    int n = g_ftab == FT_ADD ? 2 : friend_rows(rows);
+    if (dx) {
+        if (g_fsel >= 0) { if (dx < 0) g_focus = F_LIST; return; }
+        if (dx < 0 && g_ftab == 0) g_focus = F_LIST;
+        else { g_ftab = clampi(g_ftab + dx, 0, FT_COUNT - 1); g_friend_note[0] = 0; }
+    } else g_fsel = clampi(g_fsel + dy, -1, n - 1);
+}
+static void friends_press(int b) {
+    static int rows[MAX_RELATIONS];
+    int n = friend_rows(rows);
+    if (b == SDL_CONTROLLER_BUTTON_B) { if (g_fsel >= 0) g_fsel = -1; else g_focus = F_LIST; }
+    else if (b == SDL_CONTROLLER_BUTTON_X) { g_rel_load.fails = 0; rel_fetch(); }
+    else if (b != SDL_CONTROLLER_BUTTON_A) return;
+    else if (g_fsel < 0) { if (g_ftab == FT_ADD || n) g_fsel = 0; }
+    else if (g_ftab == FT_ADD) {
+        if (g_fsel == 0 || !g_friend_name[0]) ask(T_FRIEND, "Username", g_friend_name);
+        else friend_request(g_friend_name);
+    } else if (g_fsel < n) {
+        Relation *q = &g_rel[rows[g_fsel]];
+        profile_open(q->id, q->name, q->username, q->avatar);
+    }
+}
 static void move(int dx, int dy) {
     if (popup_open()) { if (dx) g_popup_sel = dx > 0; return; }
     if (g_menu) {
@@ -1489,37 +1427,33 @@ static void move(int dx, int dy) {
         }
         return;
     }
-    if (dx < 0 && g_focus > F_RAIL) g_focus--;
-    if (dx > 0 && (g_focus == F_RAIL || (g_focus == F_LIST && g_open_id[0]))) g_focus++;
-    if (!dy) return;
+    if (P.open) { if (dy) { P.sel = clampi(P.sel + dy, 0, P.n - 1); P.confirm = 0; } return; }
+    if (g_focus == F_CHAT && g_view == V_FRIENDS) { friends_move(dx, dy); return; }
+    if (dx) { /* left and right walk across the columns */
+        if (g_focus == F_RAIL && dx > 0) { if (g_rail != g_shown) open_server(g_rail); else g_focus = F_LIST; }
+        else if (g_focus == F_LIST) {
+            if (dx < 0) { g_focus = F_RAIL; g_rail = g_shown; }
+            else if (g_view == V_FRIENDS || g_open_id[0]) g_focus = F_CHAT;
+        }
+        else if (g_focus == F_CHAT) { if (dx < 0) g_focus = F_LIST; else if (has_people() && g_here_count) g_focus = F_PEOPLE; }
+        else if (g_focus == F_PEOPLE && dx < 0) g_focus = F_CHAT;
+        return;
+    }
     if (g_focus == F_RAIL && g_rail + dy >= 0 && g_rail + dy <= g_guild_count) g_rail += dy;
+    if (g_focus == F_PEOPLE) g_psel = clampi(g_psel + dy, 0, g_here_count - 1);
     if (g_focus == F_LIST) {
         int i = g_sel + dy;
-        while (i >= 0 && i < g_channel_count && g_channels[i].category) i += dy;
+        while (i >= 0 && i < g_channel_count && g_channels[i].category == 1) i += dy;
         if (i >= 0 && i < g_channel_count) g_sel = i;
     }
     if (g_focus == F_CHAT && g_msg_count) {
         if (g_msg_sel < 0) { if (dy < 0) g_msg_sel = g_msg_count - 1; }
         else if (g_msg_sel + dy >= g_msg_count) { g_msg_sel = -1; g_scroll = 0; }
         else if (g_msg_sel + dy >= 0) g_msg_sel += dy;
-        else if (g_has_older) g_want_older = 1;
+        else if (g_has_older) fetch_older();
     }
 }
-static void open_channel(SDL_Renderer *r) {
-    if (g_sel >= g_channel_count || g_channels[g_sel].category) return;
-    Channel *c = &g_channels[g_sel];
-    if (strcmp(g_open_id, c->id)) { g_draft[0] = 0; g_reply_id[0] = 0; }
-    COPY(g_open_id, c->id);
-    snprintf(g_open_name, sizeof g_open_name, "%s%.120s", g_shown ? "#" : "@", c->name);
-    COPY(g_error, "Loading..."); render(r); load_messages(); g_focus = F_CHAT;
-}
-static void reply(void) {
-    if (!g_open_id[0] || !g_msg_count) return;
-    if (g_msg_sel < 0) g_msg_sel = g_msg_count - 1;
-    COPY(g_reply_id, g_msgs[g_msg_sel].id); COPY(g_reply_name, g_msgs[g_msg_sel].author);
-    start_typing();
-}
-static void press(SDL_Renderer *r, int b) {
+static void press(int b) {
     if (g_state == ST_LOGIN && b == SDL_CONTROLLER_BUTTON_A && atomic_exchange(&g_qr_dead, 0)) {
         qr_show("", "Getting a new QR code...");
         qr_start();
@@ -1550,22 +1484,43 @@ static void press(SDL_Renderer *r, int b) {
         }
         return;
     }
-    if (b == SDL_CONTROLLER_BUTTON_START) { g_menu = 1; g_cat = 1; g_row = g_in_page = 0; g_error[0] = 0; themes_load(); theme_apply(theme_index()); return; }
+    if (b == SDL_CONTROLLER_BUTTON_START) { P.open = 0; g_menu = 1; g_cat = 1; g_row = g_in_page = 0; g_error[0] = 0; themes_load(); theme_apply(theme_index()); return; }
+    if (P.open) { card_press(b); return; }
+    if (g_focus == F_CHAT && g_view == V_FRIENDS) { friends_press(b); return; }
     if (b == SDL_CONTROLLER_BUTTON_A) {
-        if (g_focus == F_RAIL) { COPY(g_error, "Loading..."); render(r); load_list(g_rail); g_focus = F_LIST; }
-        else if (g_focus == F_LIST) open_channel(r);
+        if (g_focus == F_RAIL) open_server(g_rail);
+        else if (g_focus == F_LIST) open_entry();
+        else if (g_focus == F_PEOPLE) { if (g_psel < g_here_count) { Here *h = &g_here[g_psel]; profile_open(h->id, h->name, h->username, h->avatar); } }
+        else if (g_msg_sel >= 0) menu_open();
         else start_typing();
     } else if (b == SDL_CONTROLLER_BUTTON_B) {
         if (g_focus == F_CHAT && (g_msg_sel >= 0 || g_reply_id[0])) { g_msg_sel = -1; g_reply_id[0] = 0; g_scroll = 0; }
+        else if (g_focus == F_PEOPLE) g_focus = F_CHAT;
         else if (g_focus > F_RAIL) g_focus--;
     }
     else if (b == SDL_CONTROLLER_BUTTON_Y) { g_reply_id[0] = 0; start_typing(); }
-    else if (b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER || b == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER) {
-        int d = b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER ? -1 : 1, i = g_sel + d;
-        while (i >= 0 && i < g_channel_count && g_channels[i].category) i += d;
-        if (i >= 0 && i < g_channel_count) { g_sel = i; open_channel(r); }
+    else if (b == SDL_CONTROLLER_BUTTON_X) { /* retry or refresh whatever is there */
+        g_error[0] = 0;
+        g_me_load.state = g_me_load.state == L_FAILED ? L_NONE : g_me_load.state;
+        g_guild_load.state = g_guild_load.state == L_FAILED ? L_NONE : g_guild_load.state;
+        list_fetch(g_shown);
+        if (g_open_id[0]) { g_msg_sel = -1; g_scroll = 0; g_chat.fails = 0; fetch_latest(); }
     }
-    else if (b == SDL_CONTROLLER_BUTTON_X && g_open_id[0]) load_messages();
+}
+/* Starts whatever is missing or due. Nothing here waits for the network. */
+static void sync_tick(void) {
+    if (g_state != ST_APP || g_rejected) return;
+    if (load_due(&g_me_load)) {
+        Job *j = job_new("GET", me_done, "/users/@me");
+        if (j) { g_me_load.state = L_LOADING; job_submit(j); }
+    }
+    if (load_due(&g_guild_load)) {
+        Job *j = job_new("GET", guilds_done, "/users/@me/guilds");
+        if (j) { g_guild_load.state = L_LOADING; job_submit(j); }
+    }
+    if (load_due(&g_lists[g_shown].load)) list_fetch(g_shown);
+    if (g_rel_load.state != L_LOADING && SDL_TICKS_PASSED(SDL_GetTicks(), g_rel_at)) rel_fetch();
+    if (g_open_id[0] && g_view == V_CHAT && !g_refreshing && SDL_TICKS_PASSED(SDL_GetTicks(), g_refresh_at)) fetch_latest();
 }
 /* ---------------------------------- main --------------------------------- */
 int main(void) {
@@ -1584,8 +1539,9 @@ int main(void) {
     if (!ren || !F || !FS || !FB || !FM || !FH) { plog("init failed: window %d renderer %d fonts %d: %s", !!win, !!ren, F && FS && FB && FM && FH, SDL_GetError()); return 1; }
     plog("window, renderer and fonts ready");
 
-    pthread_t img_thread, http_thread;
-    pthread_create(&img_thread, NULL, image_thread, NULL);
+    pthread_t img_thread[IMG_WORKERS], http_thread;
+    for (int i = 0; i < IMG_WORKERS; i++) pthread_create(&img_thread[i], NULL, image_thread, NULL);
+    net_start();
 
     FILE *tf = fopen(TOKEN_FILE, "r");
     if (tf) {
@@ -1608,8 +1564,7 @@ int main(void) {
     if (S.updates) start_job(check_thread, UP_CHECKING);
     while (running) {
         if (need_home || (g_state == ST_LOGIN && atomic_load(&g_got_token))) {
-            need_home = 0; g_state = ST_APP; render(ren);
-            load_home(); load_list(0); atomic_store(&g_dirty, 1);
+            need_home = 0; g_state = ST_APP; list_show(0); atomic_store(&g_dirty, 1);
         }
 #ifdef __PROSPERO__
         /* poll before SDL_PollEvent, which also watches the dialog */
@@ -1651,12 +1606,12 @@ int main(void) {
                 }
             } else if (e.type == SDL_CONTROLLERBUTTONDOWN) {
                 if (S.rumble && pad) SDL_GameControllerRumble(pad, 0x2000, 0x2000, 30);
-                press(ren, e.cbutton.button);
+                press(e.cbutton.button);
             } else if (e.type == SDL_CONTROLLERAXISMOTION) {
                 static int l2, r2;
                 int on = e.caxis.value > 16000;
                 if (e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) {
-                    if (on && !r2 && g_state == ST_APP && !g_menu && !popup_open()) reply();
+                    if (on && !r2 && g_state == ST_APP && !g_menu && !popup_open() && !P.open) reply();
                     r2 = on;
                 } else if (e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT) {
                     if (on && !l2 && !g_menu) { g_msg_sel = -1; g_scroll = 0; }
@@ -1669,8 +1624,11 @@ int main(void) {
             int dz = S.stick == 0 ? 24000 : S.stick == 1 ? 16000 : 9000;
             int ax = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTX);
             int ay = SDL_GameControllerGetAxis(pad, SDL_CONTROLLER_AXIS_LEFTY);
+            /* one direction at a time: a slightly diagonal stick must not move two ways */
+            if (abs(ax) >= abs(ay)) ay = 0; else ax = 0;
             int dx = BTN(DPAD_RIGHT) || ax > dz ? 1 : BTN(DPAD_LEFT) || ax < -dz ? -1 : 0;
             int dy = BTN(DPAD_DOWN) || ay > dz ? 1 : BTN(DPAD_UP) || ay < -dz ? -1 : 0;
+            if (dx && dy) dx = 0;
             if (!dx && !dy) held = 0;
             else if (!held || SDL_GetTicks() >= repeat_at) {
                 move(dx, dy);
@@ -1678,13 +1636,9 @@ int main(void) {
                 held = 1; atomic_store(&g_dirty, 1);
             }
         }
-        if (g_want_older) {
-            g_want_older = 0;
-            COPY(g_error, "Loading..."); render(ren); load_older();
-            if (!strcmp(g_error, "Loading...")) g_error[0] = 0;
-            atomic_store(&g_dirty, 1);
-        }
-        auto_refresh();
+        net_pump();
+        sync_tick();
+        if (g_state == ST_LOGIN && !atomic_load(&g_qr_dead)) atomic_store(&g_dirty, 1); /* spinner */
         static Uint32 updated_at;
         if (atomic_load(&g_up) == UP_DONE) {
             if (!updated_at) updated_at = SDL_GetTicks();
@@ -1699,8 +1653,7 @@ int main(void) {
         SDL_Delay(16);
     }
     atomic_store(&g_quit, 1);
-    pthread_join(img_thread, NULL);
-    if (atomic_load(&g_rf) != RF_BUSY && g_state == ST_APP) curl_global_cleanup(); /* a refresh may still be in flight */
+    /* transfers may still be running: ending the process closes them */
     IMG_Quit(); TTF_Quit(); SDL_Quit();
     plog("closed");
     return 0;

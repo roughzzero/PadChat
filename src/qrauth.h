@@ -170,22 +170,28 @@ static int qr_session(EVP_PKEY *key) {
     curl_easy_setopt(c, CURLOPT_URL, "wss://remote-auth-gateway.discord.gg/?v=2");
     curl_easy_setopt(c, CURLOPT_HTTPHEADER, h);
     curl_easy_setopt(c, CURLOPT_CONNECT_ONLY, 2L);
-    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 15L);
+    curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 12L);
     curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
     curl_easy_setopt(c, CURLOPT_USERAGENT, "PadChat/0.2 (PS5 homebrew; +unofficial)");
     if (access(CA_FILE, R_OK) == 0) curl_easy_setopt(c, CURLOPT_CAINFO, CA_FILE);
 
+    Uint32 asked = SDL_GetTicks();
     CURLcode con = curl_easy_perform(c);
     long http_status = 0, os_err = 0;
     curl_easy_getinfo(c, CURLINFO_RESPONSE_CODE, &http_status);
     curl_easy_getinfo(c, CURLINFO_OS_ERRNO, &os_err);
-    plog("qr: connect %d (%s), HTTP %ld, errno %ld", (int)con, curl_easy_strerror(con), http_status, os_err);
+    plog("qr: connect %d (%s), HTTP %ld, errno %ld, after %u ms", (int)con, curl_easy_strerror(con), http_status, os_err,
+         (unsigned)(SDL_GetTicks() - asked));
     int result = 0, connected = con == CURLE_OK;
     char msg[8192], out[1024];
     size_t len = 0;
-    Uint32 start = SDL_GetTicks(), beat = start, every = 30000;
+    Uint32 start = SDL_GetTicks(), beat = start, every = 30000, heard = start;
+    int have_code = 0;
     while (connected && !atomic_load(&g_quit) && !atomic_load(&g_got_token)
            && SDL_GetTicks() - start < 180000) {
+        /* A connection that goes quiet before the code arrives is replaced at once,
+         * instead of sitting here until the three minutes are up. */
+        if (!have_code && SDL_GetTicks() - heard >= 8000) { plog("qr: no answer for 8 s, reconnecting"); break; }
         if (SDL_GetTicks() - beat >= every) {
             if (!qr_send(c, "{\"op\":\"heartbeat\"}")) { plog("qr: heartbeat send failed"); break; }
             beat = SDL_GetTicks();
@@ -202,6 +208,7 @@ static int qr_session(EVP_PKEY *key) {
         }
         if (!(meta->flags & (CURLWS_TEXT | CURLWS_CONT))) continue;
         len += got;
+        heard = SDL_GetTicks();
         if (meta->bytesleft || (meta->flags & CURLWS_CONT)) {
             if (len >= sizeof msg - 1) break;
             continue;
@@ -243,6 +250,8 @@ static int qr_session(EVP_PKEY *key) {
             char url[128];
             snprintf(url, sizeof url, "https://discord.com/ra/%s", j_s(j, "fingerprint"));
             qr_show(url, "Waiting for you to scan...");
+            have_code = 1;
+            plog("qr: code on screen %u ms after connecting", (unsigned)(SDL_GetTicks() - asked));
         } else if (!strcmp(op, "pending_ticket")) {
             unsigned char user[256];
             int n = qr_decrypt(key, j_s(j, "encrypted_user_payload"), user, sizeof user - 1);
@@ -280,9 +289,9 @@ static void *qr_thread(void *arg) {
         pthread_mutex_lock(&g_qr_lock);
         failed = g_qr_url[0] ? 0 : failed + 1; /* no code at all counts as a failure */
         pthread_mutex_unlock(&g_qr_lock);
-        if (failed >= 3) { qr_show("", "Can't get a Discord QR code. Use the token page."); break; }
-        qr_show("", "Getting a new QR code...");
-        SDL_Delay(3000);
+        if (failed >= 12) { qr_show("", "Can't get a Discord QR code. Use the token page."); break; }
+        qr_show("", failed >= 2 ? "Slow connection, still trying to get a QR code..." : "Getting a new QR code...");
+        SDL_Delay(failed < 5 ? 500 : 3000);
     }
     if (!atomic_load(&g_quit) && !atomic_load(&g_got_token)) {
         char why[160], line[200];
