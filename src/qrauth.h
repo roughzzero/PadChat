@@ -1,5 +1,6 @@
 /* Discord "Scan QR Code" login (remote auth v2). The private key is made on the
  * console and the token is only ever saved to TOKEN_FILE. */
+#include <openssl/err.h>
 #include <openssl/evp.h>
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
@@ -32,7 +33,14 @@ static int qr_decrypt(EVP_PKEY *key, const char *b64, unsigned char *out, size_t
         && EVP_PKEY_CTX_set_rsa_mgf1_md(c, EVP_sha256()) > 0
         && EVP_PKEY_decrypt(c, plain, &n, in, (size_t)in_len) > 0 && n <= cap;
     EVP_PKEY_CTX_free(c);
-    if (!ok) return -1;
+    if (!ok) {
+        void plog(const char *fmt, ...);
+        char why[160] = "no OpenSSL error";
+        unsigned long e = ERR_get_error();
+        if (e) ERR_error_string_n(e, why, sizeof why);
+        plog("qr: decrypt failed, text %d chars, %d bytes: %s", (int)len, in_len, why);
+        return -1;
+    }
     memcpy(out, plain, n);
     return (int)n;
 }
@@ -136,7 +144,9 @@ static int qr_session(EVP_PKEY *key) {
             OPENSSL_free(der);
         } else if (!strcmp(op, "nonce_proof")) {
             unsigned char nonce[128], b64[200];
-            int n = qr_decrypt(key, j_s(j, "encrypted_nonce"), nonce, sizeof nonce);
+            const char *enc = j_s(j, "encrypted_nonce");
+            int n = qr_decrypt(key, enc, nonce, sizeof nonce);
+            plog("qr: challenge %d chars, decrypted %d bytes", (int)strlen(enc), n);
             if (n > 0) {
                 EVP_EncodeBlock(b64, nonce, n);
                 for (unsigned char *p = b64; *p; p++) {
@@ -146,6 +156,7 @@ static int qr_session(EVP_PKEY *key) {
                 }
                 snprintf(out, sizeof out, "{\"op\":\"nonce_proof\",\"nonce\":\"%s\"}", b64);
                 done = !qr_send(c, out);
+                plog("qr: answer %s", done ? "send failed" : "sent");
             } else done = 1;
         } else if (!strcmp(op, "pending_remote_init")) {
             char url[128];
