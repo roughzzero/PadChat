@@ -16,6 +16,7 @@
   "contentBadgeType": 1,
   "contentId": "UP9000-PPSA09999_00-PADCHAT000000000",
   "contentVersion": "01.006.003",
+  "icon_url": "https://github.com/roughzzero/PadChat/blob/main/sce_sys/icon0.png"
   "downloadDataSize": 512,
   "gameIntent": {
     "permittedIntents": [
