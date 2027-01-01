@@ -179,7 +179,7 @@ static int qr_session(EVP_PKEY *key) {
             } else done = 1;
             OPENSSL_free(der);
         } else if (!strcmp(op, "nonce_proof")) {
-            unsigned char nonce[128], b64[200];
+            unsigned char nonce[256], b64[360];
             const char *enc = j_s(j, "encrypted_nonce");
             int n = qr_decrypt(key, enc, nonce, sizeof nonce);
             plog("qr: challenge %d chars, decrypted %d bytes", (int)strlen(enc), n);
