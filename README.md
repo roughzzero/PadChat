@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/icon.png" width="140" alt="PadChat icon">
+<img src="icon0.png" width="140" alt="PadChat icon">
 
 # PadChat
 
@@ -25,7 +25,7 @@
 You need a jailbroken PS5, the homebrew launcher (websrv) and FTP.
 
 1. Download PadChat from [Releases](https://github.com/roughzzero/PadChat/releases).
-2. Copy the `PadChat` folder to `/data/homebrew/` over FTP.
+2. Copy the `PPSA09999.ffpfsc` folder to `/data/homebrew/` over FTP or USB.
 3. Launch **PadChat** from the homebrew launcher.
 
 ## Login
