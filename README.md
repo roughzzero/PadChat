@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="sce_sys/icon0.png" width="140" alt="PadChat icon">
+<img src="icon0.png" width="140" alt="PadChat icon">
 
 # PadChat
 
