@@ -48,11 +48,13 @@
 #include "theme.h"
 
 typedef struct { char id[24], name[128], icon[48]; } Guild;
-typedef struct { char id[24], name[128], avatar[48], user[24], username[64]; int category /* 1 heading, 2 Friends */, pos, group; unsigned long long last; } Channel;
+typedef struct { char id[24], name[128], avatar[48], user[24], username[64]; int category /* 1 heading, 2 Friends */, pos, group, voice; unsigned long long last; } Channel;
 #define MAX_PICS 4
+#define MAX_FILES 10 /* Discord allows ten attachments */
+typedef struct { char name[128], url[600]; } Att;
 typedef struct { char url[600]; int w, h; } Pic; /* w, h: size on screen */
 typedef struct { char id[24], author[128], uid[24], avatar[48], reply[200], eprov[64], etitle[200], edesc[320], text[4096]; long long when;
-                 Pic pic[MAX_PICS]; char username[64]; int npics, pings /* mentions you */, height /* cached layout, 0 = not measured */; } Msg;
+                 Pic pic[MAX_PICS]; char username[64]; Att file[MAX_FILES]; int nfile; int npics, pings /* mentions you */, height /* cached layout, 0 = not measured */; } Msg;
 
 #define MAX_GUILDS 200
 #define MAX_CHANNELS 500
@@ -71,7 +73,7 @@ enum { V_CHAT, V_FRIENDS };
 static int g_focus = F_RAIL, g_view = V_CHAT, g_rail = 0 /* 0 = DMs */, g_shown = 0, g_sel = 0, g_scroll = 0, g_typing = 0;
 static int g_msg_sel = -1; /* -1: the message box */
 static char g_reply_id[24], g_reply_name[128], g_open_guild[24];
-static int g_open_group, g_rejected;
+static int g_open_group, g_open_voice, g_rejected;
 static atomic_int g_quit, g_dirty;
 #define REFRESH_MS 5000
 #define COPY(dst, src) snprintf(dst, sizeof(dst), "%s", src)
@@ -83,6 +85,9 @@ static const char *display_name(const J *u) {
 #include "net.h"
 #include "mention.h"
 #include "data.h"
+#include "gateway.h"
+#include "voice.h"
+#include <openssl/rand.h>
 
 /* ------------------- images: downloaded on a worker thread ---------------- */
 #define MAX_IMG 384
@@ -467,7 +472,7 @@ static void box(SDL_Renderer *r, int x, int y, int w, int h, int rad, SDL_Color 
     round_rect(r, x + 1, y + 1, w - 2, h - 2, rad, in);
 }
 /* ---- controller button icons, drawn with anti-aliasing so no image files ---- */
-enum { I_CROSS, I_CIRCLE, I_SQUARE, I_TRIANGLE, I_UPDOWN, I_LEFTRIGHT, I_OPTIONS, I_R2, I_L2, I_L1R1 };
+enum { I_CROSS, I_CIRCLE, I_SQUARE, I_TRIANGLE, I_UPDOWN, I_LEFTRIGHT, I_OPTIONS, I_R2, I_L2, I_L1R1, I_R1, I_L1 };
 static float seg(float px, float py, float ax, float ay, float bx, float by) {
     float vx = bx - ax, vy = by - ay, t = ((px - ax) * vx + (py - ay) * vy) / (vx * vx + vy * vy);
     t = t < 0 ? 0 : t > 1 ? 1 : t;
@@ -482,7 +487,7 @@ static void icon(SDL_Renderer *r, int kind, int x0, int y0) {
     const SDL_Color under = BG_CHAT; /* icons are only used on the chat color */
     static const SDL_Color col[] = {{124,178,232,255},{255,110,110,255},{232,140,220,255},{70,220,170,255}};
     if (kind >= I_R2) {
-        const char *t = kind == I_R2 ? "R2" : kind == I_L2 ? "L2" : "L1 R1";
+        const char *t = kind == I_R2 ? "R2" : kind == I_L2 ? "L2" : kind == I_R1 ? "R1" : kind == I_L1 ? "L1" : "L1 R1";
         int w = text_w(FS, t) + 14;
         round_rect(r, x0, y0 + 3, w, 30, 9, BG_RAISE);
         text(r, FS, t, x0 + 7, y0 + 6, 0, TEXT);
@@ -520,13 +525,13 @@ static void icon(SDL_Renderer *r, int kind, int x0, int y0) {
     }
 }
 /* Controller hints, right-aligned in the chat header. g_hint_x is where they start. */
-static int hint_width(int k) { return k >= I_R2 ? text_w(FS, k == I_R2 ? "R2" : "L2") + 14 : 36; }
+static int hint_width(int k) { return k >= I_R2 ? text_w(FS, k == I_R2 ? "R2" : k == I_R1 ? "R1" : "L2") + 14 : 36; }
 static void hints(SDL_Renderer *r) {
     struct { int icon; const char *label; } h[6]; int n = 0;
     #define H_(i, l) (h[n].icon = (i), h[n].label = (l), n++)
     if (g_focus == F_CHAT && g_view == V_FRIENDS) { H_(I_CROSS, "Open"); H_(I_LEFTRIGHT, "Tabs"); H_(I_SQUARE, "Refresh"); }
     else if (g_focus == F_CHAT && g_msg_sel >= 0) { H_(I_CROSS, "Actions"); H_(I_R2, "Reply"); H_(I_CIRCLE, "Back"); H_(I_L2, "Newest"); }
-    else if (g_focus == F_CHAT) { H_(I_CROSS, "Type"); H_(I_UPDOWN, "Messages"); H_(I_R2, "Reply"); H_(I_SQUARE, "Refresh"); }
+    else if (g_focus == F_CHAT) { H_(I_CROSS, "Type"); H_(I_UPDOWN, "Messages"); H_(I_R2, "Reply"); H_(I_SQUARE, "Refresh"); if (g_open_id[0]) H_(I_R1, "File"); }
     else if (g_focus == F_PEOPLE) { H_(I_CROSS, "Profile"); H_(I_CIRCLE, "Back"); }
     else { H_(I_CROSS, "Open"); H_(I_UPDOWN, "Move"); H_(I_LEFTRIGHT, "Column"); }
     H_(I_OPTIONS, "Settings");
@@ -567,6 +572,10 @@ static void draw_top(SDL_Renderer *r) {
     text(r, FS, t, (W - (text_w(FS, t) < 800 ? text_w(FS, t) : 800)) / 2, 8, 800, TEXT);
 }
 #include "social.h"
+#include "files.h"
+static const Channel *open_dm(void);
+#include "call.h"
+#include "menu.h"
 static void draw_rail(SDL_Renderer *r) {
     fill(r, 0, TOP, RAIL, H - TOP, BG_RAIL);
     int vis = (BOXY - 8 - TOP - 22) / 52, first = g_rail > vis - 2 ? g_rail - (vis - 2) : 0;
@@ -597,19 +606,36 @@ static void draw_list(SDL_Renderer *r) {
     fill(r, RAIL, TOP, CHAT_X - RAIL, H - TOP, BG_SIDE);
     text(r, FB, g_shown ? g_guilds[g_shown - 1].name : "Direct Messages", RAIL + 16, TOP + 13, 268, TEXT);
     fill(r, RAIL, TOP + 48, CHAT_X - RAIL, 1, LINE);
-    int rowh = g_shown ? 36 : 46, top = TOP + 58, vis = (BOXY - 8 - top) / rowh;
-    int first = g_sel > vis / 2 ? g_sel - vis / 2 : 0;
-    if (first > g_channel_count - vis) first = g_channel_count > vis ? g_channel_count - vis : 0;
-    for (int i = first; i < g_channel_count && i < first + vis; i++) {
+    int rowh = g_shown ? 36 : 46, top = TOP + 58, end = BOXY - 8 - (CALL.on ? 124 : 0);
+    static int tall[MAX_CHANNELS];
+    Voice in_[12];
+    for (int i = 0; i < g_channel_count; i++)
+        tall[i] = rowh + (g_channels[i].voice ? 32 * voice_list(g_channels[i].id, in_, 12) : 0);
+    int first = g_sel, used = 0; /* keep the selection about half way down */
+    while (first > 0 && used + tall[first - 1] <= (end - top) / 2) used += tall[--first];
+    for (int i = first, y = top; i < g_channel_count && y + rowh <= end; y += tall[i], i++) {
         Channel *c = &g_channels[i];
-        int y = top + (i - first) * rowh;
         if (c->category == 1) { text(r, FS, c->name, RAIL + 16, y + 13, 270, DIM); continue; }
         int open = c->category == 2 ? g_view == V_FRIENDS : g_view == V_CHAT && !strcmp(c->id, g_open_id);
         int cur = g_focus == F_LIST && i == g_sel;
         if (cur) focus_ring(r, RAIL + 11, y + 3, 278, rowh - 6, 8, BG_RAISE);
         else if (open) round_rect(r, RAIL + 8, y + 1, 284, rowh - 2, 8, BG_RAISE);
         SDL_Color col = cur || open ? TEXT : DIM;
-        if (g_shown) { text(r, FM, "#", RAIL + 18, y + 3, 0, DIM); text(r, FB, c->name, RAIL + 46, y + 6, 236, col); }
+        if (g_shown && c->voice) {
+            int in = voice_in(c->id, NULL, 0);
+            for (int k = 0; k < 3; k++) round_rect(r, RAIL + 18 + k * 7, y + 14 - (k == 1) * 5, 4, 8 + (k == 1) * 10, 2, in ? ACCENT : DIM); /* sound bars */
+            text(r, FB, c->name, RAIL + 46, y + 6, 200, col);
+            int n = voice_list(c->id, in_, 12);
+            for (int k = 0, yy = y + rowh; k < n && yy + 32 <= end; k++, yy += 32) {
+                const Person *p = person_by_id(in_[k].user);
+                const char *who = in_[k].name[0] ? in_[k].name : p ? p->name : "Someone";
+                avatar(r, "avatars", in_[k].user, in_[k].avatar, who, RAIL + 46, yy + 4, 24);
+                text(r, FS, who, RAIL + 78, yy + 8, 170, DIM);
+                if (in_[k].deaf) glyph(r, G_HEADSET, CHAT_X - 32, yy + 16, DIM, 1);
+                else if (in_[k].muted) glyph(r, G_MIC, CHAT_X - 32, yy + 16, DIM, 1);
+            }
+        }
+        else if (g_shown) { text(r, FM, "#", RAIL + 18, y + 3, 0, DIM); text(r, FB, c->name, RAIL + 46, y + 6, 236, col); }
         else if (c->category == 2) {
             round_rect(r, RAIL + 27, y + 10, 14, 14, 7, col); /* a little person */
             round_rect(r, RAIL + 22, y + 25, 24, 13, 6, col);
@@ -624,6 +650,7 @@ static void draw_list(SDL_Renderer *r) {
         if (l->state == L_FAILED) wrap(r, l->why, RAIL + 16, y, CHAT_X - RAIL - 32, 4);
         else text(r, F, l->state == L_OK ? "No channels." : "Loading...", RAIL + 16, y, 260, DIM);
     }
+    if (CALL.on) draw_call_panel(r);
 }
 /* Your name box spans the server column and the channel list, like Discord. */
 static void draw_user(SDL_Renderer *r) {
@@ -704,7 +731,7 @@ static const Channel *open_dm(void) {
 static int has_people(void) { return g_view == V_CHAT && g_open_id[0] && (g_open_guild[0] || g_open_group); }
 static void draw_chat(SDL_Renderer *r) {
     const Channel *dm = open_dm();
-    const int right = has_people() ? W - PEOPLE_W : W, top = TOP + 49;
+    const int right = has_people() ? W - PEOPLE_W : W, top = TOP + 49 + CALL_H;
     int waiting = 0;
     for (int k = 0; k < MAX_PENDING; k++) waiting += g_pending[k].used && !strcmp(g_pending[k].channel, g_open_id);
     const int bottom = BOXY - 8 - waiting * (g_lh + 4);
@@ -780,12 +807,19 @@ static void draw_chat(SDL_Renderer *r) {
     fill(r, CHAT_X, TOP, W - CHAT_X, 48, BG_CHAT);
     fill(r, CHAT_X, TOP + 48, W - CHAT_X, 1, LINE);
     hints(r);
+    if (can_call()) { /* call icons, left of the button hints */
+        g_hint_x -= 128;
+        icon(r, I_L1, g_hint_x, TOP + 6);
+        glyph(r, G_PHONE, g_hint_x + 60, TOP + 24, TEXT, 0);
+        if (!g_open_guild[0]) glyph(r, G_VIDEO, g_hint_x + 100, TOP + 24, DIM, 1); /* no video */
+    }
+    if (CALL_H) draw_call(r, CHAT_X, right);
     int room = g_hint_x - CHAT_X - 72;
     if (dm) { avatar(r, "avatars", dm->user, dm->avatar, dm->name, CHAT_X + 16, TOP + 11, 26); text(r, FB, dm->name, CHAT_X + 52, TOP + 13, room, TEXT); }
     else if (g_open_id[0]) { text(r, FM, g_open_guild[0] ? "#" : "@", CHAT_X + 18, TOP + 10, 0, DIM); text(r, FB, g_open_name + 1, CHAT_X + 46, TOP + 13, room, TEXT); }
     else text(r, FB, "Pick a channel", CHAT_X + 16, TOP + 13, room, TEXT);
     /* message box */
-    if (g_focus == F_CHAT && g_msg_sel < 0) focus_ring(r, CHAT_X + 11, BOXY + 1, right - CHAT_X - 22, BOXH - 2, 10, BG_INPUT);
+    if (g_focus == F_CHAT && g_msg_sel < 0 && !CALL.focus) focus_ring(r, CHAT_X + 11, BOXY + 1, right - CHAT_X - 22, BOXH - 2, 10, BG_INPUT);
     else box(r, CHAT_X + 8, BOXY, right - CHAT_X - 16, BOXH, 10, BG_INPUT);
     round_rect(r, CHAT_X + 24, BOXY + 16, 24, 24, 12, DIM); /* the + circle */
     fill(r, CHAT_X + 30, BOXY + 27, 12, 2, BG_INPUT);
@@ -794,6 +828,9 @@ static void draw_chat(SDL_Renderer *r) {
     if (g_open_id[0]) snprintf(hint_, sizeof hint_, "Message %s", g_open_name);
     if (g_reply_id[0]) snprintf(hint_, sizeof hint_, "Replying to %s  (Back cancels)", g_reply_name);
     text(r, F, g_draft[0] ? g_draft : hint_, CHAT_X + 64, BOXY + 16, right - CHAT_X - 92, g_draft[0] ? TEXT : DIM);
+    char who[600], in_voice[640] = "";
+    if (voice_in(g_open_id, who, sizeof who)) snprintf(in_voice, sizeof in_voice, "In voice: %s", who);
+    if (in_voice[0]) text(r, FS, in_voice, CHAT_X + 20, TOP + 54, right - CHAT_X - 40, ACCENT);
     const char *banner = g_error[0] ? g_error : g_chat.state == L_FAILED && g_msg_count ? "Connection trouble. Showing what was loaded, retrying..." : "";
     if (banner[0]) {
         int w = text_w(FS, banner) + 24; if (w > right - CHAT_X - 32) w = right - CHAT_X - 32;
@@ -1255,6 +1292,8 @@ static void render(SDL_Renderer *r) {
         draw_rail_tip(r);
         if (P.open) draw_card(r);
         if (g_menu) draw_settings(r);
+        if (FP.open) draw_files(r);
+        draw_transfer(r);
         if (popup_open()) draw_popup(r);
     }
     SDL_RenderPresent(r);
@@ -1303,7 +1342,7 @@ static void open_chat(const Channel *c, const char *guild) {
             COPY(g_draft, g_unsent.text); COPY(g_reply_id, g_unsent.reply); g_unsent.text[0] = 0;
         }
     }
-    COPY(g_open_guild, guild); g_open_group = c->group;
+    COPY(g_open_guild, guild); g_open_group = c->group; g_open_voice = c->voice; CALL.focus = 0;
     snprintf(g_open_name, sizeof g_open_name, "%s%.120s", *guild ? "#" : "@", c->name);
     if (*guild) roles_fetch(guild);
     g_view = V_CHAT; g_focus = F_CHAT;
@@ -1375,6 +1414,7 @@ static void card_press(int b) {
         else if (a == A_PROFILE) profile_open(m->uid, m->author, m->username, m->avatar);
         else if (a == A_MENTION) mention(m->username);
         else if (a == A_NEWEST) { g_msg_sel = -1; g_scroll = 0; }
+        else if (a == A_SAVE) save_files(m);
         return;
     }
     switch (a) {
@@ -1427,7 +1467,9 @@ static void move(int dx, int dy) {
         }
         return;
     }
+    if (FP.open) { if (dy) fp_move(dy); return; }
     if (P.open) { if (dy) { P.sel = clampi(P.sel + dy, 0, P.n - 1); P.confirm = 0; } return; }
+    if (CALL.on && CALL.focus) { if (dx) CALL.sel = clampi(CALL.sel + dx, 0, CB_COUNT - 1); return; }
     if (g_focus == F_CHAT && g_view == V_FRIENDS) { friends_move(dx, dy); return; }
     if (dx) { /* left and right walk across the columns */
         if (g_focus == F_RAIL && dx > 0) { if (g_rail != g_shown) open_server(g_rail); else g_focus = F_LIST; }
@@ -1484,8 +1526,12 @@ static void press(int b) {
         }
         return;
     }
-    if (b == SDL_CONTROLLER_BUTTON_START) { P.open = 0; g_menu = 1; g_cat = 1; g_row = g_in_page = 0; g_error[0] = 0; themes_load(); theme_apply(theme_index()); return; }
+    if (b == SDL_CONTROLLER_BUTTON_START) { P.open = 0; FP.open = 0; g_menu = 1; g_cat = 1; g_row = g_in_page = 0; g_error[0] = 0; themes_load(); theme_apply(theme_index()); return; }
+    if (FP.open) { fp_press(b); return; }
     if (P.open) { card_press(b); return; }
+    if (CALL.on && CALL.focus) { call_press(b); return; }
+    if (b == SDL_CONTROLLER_BUTTON_LEFTSHOULDER) { call_l1(); return; }
+    if (b == SDL_CONTROLLER_BUTTON_RIGHTSHOULDER && g_view == V_CHAT && g_open_id[0]) { fp_open(); return; }
     if (g_focus == F_CHAT && g_view == V_FRIENDS) { friends_press(b); return; }
     if (b == SDL_CONTROLLER_BUTTON_A) {
         if (g_focus == F_RAIL) open_server(g_rail);
@@ -1564,7 +1610,7 @@ int main(void) {
     if (S.updates) start_job(check_thread, UP_CHECKING);
     while (running) {
         if (need_home || (g_state == ST_LOGIN && atomic_load(&g_got_token))) {
-            need_home = 0; g_state = ST_APP; list_show(0); atomic_store(&g_dirty, 1);
+            need_home = 0; g_state = ST_APP; list_show(0); gw_start(); atomic_store(&g_dirty, 1);
         }
 #ifdef __PROSPERO__
         /* poll before SDL_PollEvent, which also watches the dialog */
@@ -1611,7 +1657,7 @@ int main(void) {
                 static int l2, r2;
                 int on = e.caxis.value > 16000;
                 if (e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERRIGHT) {
-                    if (on && !r2 && g_state == ST_APP && !g_menu && !popup_open() && !P.open) reply();
+                    if (on && !r2 && g_state == ST_APP && !g_menu && !popup_open() && !P.open && !FP.open) reply();
                     r2 = on;
                 } else if (e.caxis.axis == SDL_CONTROLLER_AXIS_TRIGGERLEFT) {
                     if (on && !l2 && !g_menu) { g_msg_sel = -1; g_scroll = 0; }
@@ -1637,6 +1683,10 @@ int main(void) {
             }
         }
         net_pump();
+        transfer_tick();
+        gw_tick();
+        call_tick();
+        menu_tick();
         sync_tick();
         if (g_state == ST_LOGIN && !atomic_load(&g_qr_dead)) atomic_store(&g_dirty, 1); /* spinner */
         static Uint32 updated_at;

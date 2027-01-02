@@ -17,7 +17,7 @@ void __wrap_SDL_RenderPresent(SDL_Renderer *r) {
 }
 static const struct { const char *n; int b; } NAMES[] = {
     {"cross", SDL_CONTROLLER_BUTTON_A}, {"circle", SDL_CONTROLLER_BUTTON_B}, {"square", SDL_CONTROLLER_BUTTON_X},
-    {"triangle", SDL_CONTROLLER_BUTTON_Y}, {"options", SDL_CONTROLLER_BUTTON_START}, {"up", SDL_CONTROLLER_BUTTON_DPAD_UP},
+    {"triangle", SDL_CONTROLLER_BUTTON_Y}, {"options", SDL_CONTROLLER_BUTTON_START}, {"l1", SDL_CONTROLLER_BUTTON_LEFTSHOULDER}, {"r1", SDL_CONTROLLER_BUTTON_RIGHTSHOULDER}, {"up", SDL_CONTROLLER_BUTTON_DPAD_UP},
     {"down", SDL_CONTROLLER_BUTTON_DPAD_DOWN}, {"left", SDL_CONTROLLER_BUTTON_DPAD_LEFT}, {"right", SDL_CONTROLLER_BUTTON_DPAD_RIGHT}};
 void __wrap_SDL_Delay(Uint32 ms) {
     __real_SDL_Delay(ms);

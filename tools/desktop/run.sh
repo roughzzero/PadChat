@@ -10,9 +10,10 @@ script=$(realpath "$1"); shift
 mkdir -p /data/padchat && rm -f /data/padchat/padchat_token.txt
 [ "${NO_TOKEN:-}" ] || echo fake-token > /data/padchat/padchat_token.txt
 printf 'v3 1 0 1 0 0 1 1 0 1 Dark\n' > /data/padchat/padchat_settings.txt
-gcc -std=gnu11 -g -O1 ${CFLAGS:-} -I"$ROOT/src" -I"$ROOT/native" $(sdl2-config --cflags) -DAPI_BASE='"http://127.0.0.1:8765/api"' -DCDN='"http://127.0.0.1:8765/cdn"' \
+: "${DAVE_DIR:?folder with include/ and lib/ from dcord tools/dave/build.sh (host)}"
+gcc -std=gnu11 -g -O1 ${CFLAGS:-} -I"$ROOT/src" -I"$ROOT/native" $(sdl2-config --cflags) -I"$DAVE_DIR/include" $(pkg-config --cflags opus) -DVOICE_URL='"ws://127.0.0.1:8767"' -DGATEWAY_URL='"ws://127.0.0.1:8766"' -DAPI_BASE='"http://127.0.0.1:8765/api"' -DCDN='"http://127.0.0.1:8765/cdn"' \
 	"$ROOT/src/main.c" "$ROOT/src/qrcodegen.c" "$ROOT"/tools/desktop/{driver,stubs}.c -o /tmp/padchat-test \
-	-Wl,--wrap=SDL_Delay,--wrap=SDL_RenderPresent $(sdl2-config --libs) -lSDL2_ttf -lSDL2_image -lcurl -lcrypto -lpthread -lm -w
+	-Wl,--wrap=SDL_Delay,--wrap=SDL_RenderPresent $(sdl2-config --libs) -lSDL2_ttf -lSDL2_image -lcurl -Wl,--start-group "$DAVE_DIR"/lib/lib{dave,mlspp,mls_ds,hpke,tls_syntax,bytes}.a -lcrypto -Wl,--end-group -lopus -lstdc++ -lpthread -lm -w
 python3 "$ROOT/tools/desktop/fake_discord.py" "$@" > /tmp/fake-discord.log &
 server=$!
 trap 'kill $server' EXIT

@@ -21,3 +21,12 @@ Built with [ps5-payload-sdk](https://github.com/ps5-payload-dev/sdk) and
 boilerplate's start-up code and `libc.prx`. Linked in: SDL2, SDL2_ttf, SDL2_image,
 FreeType, libpng, libwebp, libcurl, OpenSSL, libpsl, zlib, minizip, zstd, bzip2,
 libiconv, libsamplerate, libc++. Each keeps its own license.
+
+## Voice calls
+`src/voice.h` follows the protocol handling of [dcord](https://github.com/abhi245y/dcord) by abhi245y and is
+licensed AGPL-3.0-or-later. Call encryption is Discord's [libdave](https://github.com/discord/libdave) (MIT)
+with [mlspp](https://github.com/cisco/mlspp) (BSD-2-Clause). Audio codec: Opus.
+
+## Control Center menu
+`control-center/`, `overlay/` and `src/platform/` come from [dcord](https://github.com/abhi245y/dcord) by abhi245y
+(and the loaders it builds on; see the file headers and `overlay/vendor`). Renamed for PadChat.

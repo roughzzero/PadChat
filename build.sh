@@ -6,6 +6,7 @@
 #                      and tools/build-host-tools.sh       (default ../ps5-native-app-boilerplate)
 #   SDK_SRC            ps5-payload-dev/sdk checkout at dfcd88c5, for the helper's start code
 #                      (knows firmware up to 14.42)        (default ../ps5-payload-sdk-src)
+#   DAVE_DIR           include/, lib/ and licenses/ of Discord's call encryption (required)
 #   VERSION            default 1.2.0
 #   UPDATE_PRERELEASE  1 for a test build, which also offers GitHub pre-releases
 #
@@ -27,8 +28,9 @@ CC=$SDK/bin/prospero-clang
 CXX=$SDK/bin/prospero-clang++
 PKG=$SDK/bin/prospero-pkg-config
 TOOL=$BP/build/host/ps5-native-tool
+DAVE="${DAVE_DIR:-$ROOT/../dave-ps5}"
 
-for need in "$CC" "$TOOL" "$BP/runtime/libc.prx" "$SDK_SRC/crt/Makefile"; do
+for need in "$CC" "$TOOL" "$BP/runtime/libc.prx" "$SDK_SRC/crt/Makefile" "$DAVE/lib/libdave.a"; do
 	[ -e "$need" ] || { echo "missing: $need (see the top of build.sh)" >&2; exit 1; }
 done
 rm -rf "$B" && mkdir -p "$B/obj" "$B/stubs" "$OUT"
@@ -37,7 +39,7 @@ echo ">> compiling $VERSION"
 DEFS=(-DAPP_VERSION="\"$VERSION\"")
 [ "${UPDATE_PRERELEASE:-0}" = 1 ] && DEFS+=(-DUPDATE_PRERELEASE)
 for f in main qrcodegen; do
-	"$CC" -std=c11 -O2 -Wall -Wextra -I"$ROOT/src" -I"$N" "${DEFS[@]}" \
+	"$CC" -std=c11 -O2 -Wall -Wextra -I"$ROOT/src" -I"$N" -I"$DAVE/include" "${DEFS[@]}" \
 		$("$PKG" --cflags sdl2 SDL2_ttf SDL2_image libcurl) -c "$ROOT/src/$f.c" -o "$B/obj/$f.o"
 done
 CXXFLAGS=(-std=c++20 -O2 -fno-exceptions -fno-rtti -I"$SDK/target/user/homebrew/include")
@@ -56,7 +58,7 @@ DEPS=$("$PKG" --static --libs SDL2_ttf SDL2_image sdl2 libcurl | tr ' ' '\n' | g
 	--wrap=malloc --wrap=free --wrap=calloc --wrap=realloc --wrap=reallocf \
 	--wrap=posix_memalign --wrap=memalign --wrap=aligned_alloc --wrap=valloc --wrap=malloc_usable_size \
 	--allow-multiple-definition --defsym=__cxa_thread_atexit_impl=0 --defsym=__syscall=0 \
-	"$B"/obj/*.o --start-group "$HB/libminizip.a" $DEPS -lSceImeDialog -lSceUserService \
+	"$B"/obj/*.o --start-group "$HB/libminizip.a" "$DAVE"/lib/lib{dave,mlspp,mls_ds,hpke,tls_syntax,bytes}.a "$HB/libopus.a" $DEPS -lSceImeDialog -lSceUserService \
 	"$SDK/target/lib/libc++.a" "$SDK/target/lib/libc++abi.a" "$SDK/target/lib/libunwind.a" "$SDK/target/lib/libc.a" \
 	/usr/lib/llvm-18/lib/clang/18/lib/linux/libclang_rt.builtins-x86_64.a --end-group \
 	--as-needed "$SDK"/target/lib/*.so "$B"/stubs/*.so
@@ -77,9 +79,14 @@ mkdir -p "$APP/sce_sys" "$APP/sce_module" "$APP/assets/licenses" "$APP/themes"
 cp "$BP/runtime/libc.prx" "$APP/sce_module/"
 cp "$ROOT"/assets/*.{otf,pem,txt} "$APP/assets/"
 cp "$B/padchat-updater.bin" "$APP/assets/"
+echo ">> control center menu"
+make -s -C "$ROOT/control-center" PS5_PAYLOAD_SDK="$SDK" >/dev/null
+cp "$ROOT/control-center/dist/dcord-control-center.elf" "$APP/assets/padchat-control-center.bin"
 cp "$ROOT"/themes/*.theme "$APP/themes/"
 cp "$ROOT/sce_sys/icon0.png" "$APP/sce_sys/"
 cp "$ROOT/LICENSE-GPL3" "$ROOT/CREDITS.md" "$APP/assets/licenses/"
+cp "$DAVE"/licenses/*LICENSE "$APP/assets/licenses/"
+cp "$ROOT/LICENSE-AGPL3" "$APP/assets/licenses/"
 python3 - "$ROOT/sce_sys/param.json" "$APP/sce_sys/param.json" "$VERSION" <<'PY'
 import json, sys
 p = json.load(open(sys.argv[1]))
@@ -93,7 +100,7 @@ chmod -R 0777 "$APP"
 rm -rf "${OUT:?}/$TITLE" "$OUT/$TITLE.zip" "$OUT/PadChat-$VERSION-source.zip"
 cp -r "$APP" "$OUT/$TITLE"
 (cd "$OUT" && zip -qr -X "$TITLE.zip" "$TITLE")
-(cd "$ROOT" && zip -qr -X "$OUT/PadChat-$VERSION-source.zip" . -x 'build/*' 'dist/*' '.git/*' '*token*')
+(cd "$ROOT" && zip -qr -X "$OUT/PadChat-$VERSION-source.zip" . -x 'build/*' 'dist/*' 'control-center/build/*' 'control-center/dist/*' '.git/*' '*token*')
 # The same folder as one image, if MkPFS is installed (pip install mkpfs).
 rm -f "$OUT/$TITLE.ffpfsc"
 if command -v mkpfs >/dev/null; then

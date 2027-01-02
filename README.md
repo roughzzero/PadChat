@@ -64,6 +64,8 @@ server column, channel list, chat and people panel; up and down move inside one.
 | 🟪 Square | Refresh or retry |
 | R2 | Reply |
 | L2 | Newest message |
+| R1 | In chat: send a file from the PS5 or a USB drive |
+| L1 | In a DM or voice channel: start or join a call, then move to its buttons |
 | ☰ Options | Settings |
 
 ## 👥 Friends and mentions
@@ -74,6 +76,12 @@ The panel lists who wrote in the loaded messages, not every server member.
 
 Type `@username` or `#channel-name` and PadChat sends a real mention. Discord may
 demand a CAPTCHA for friend requests; PadChat cannot solve that one.
+
+## 📎 Files
+
+Press **R1** in a chat to pick a file and send it. To save files someone sent, select the
+message, press **Cross** and choose **Save files**. They go to `/data/padchat/downloads/`.
+Discord limits upload size by account.
 
 ## 🔄 Updates
 

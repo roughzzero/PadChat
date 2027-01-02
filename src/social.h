@@ -124,7 +124,7 @@ static void draw_people(SDL_Renderer *r, int x0) {
 }
 
 /* ------------------------------ profile card ------------------------------ */
-enum { A_MESSAGE, A_ADD, A_ACCEPT, A_IGNORE, A_CANCEL, A_REMOVE, A_MENTION, A_CLOSE, A_REPLY, A_PROFILE, A_NEWEST };
+enum { A_MESSAGE, A_ADD, A_ACCEPT, A_IGNORE, A_CANCEL, A_REMOVE, A_MENTION, A_CLOSE, A_REPLY, A_PROFILE, A_NEWEST, A_SAVE };
 static struct {
     int open, menu, sel, confirm, loading; /* menu: the small message menu instead */
     unsigned gen;
@@ -134,7 +134,7 @@ static struct {
 
 static const char *action_label(int a) {
     static const char *s[] = {"Message", "Add Friend", "Accept Friend Request", "Ignore Request", "Cancel Request",
-                              "Remove Friend", "Mention", "Close", "Reply", "View profile", "Jump to newest"};
+                              "Remove Friend", "Mention", "Close", "Reply", "View profile", "Jump to newest", "Save files"};
     return a == A_REMOVE && P.confirm ? "Press again to remove" : s[a];
 }
 static void profile_actions(void) {
@@ -176,7 +176,8 @@ static void menu_open(void) {
     unsigned gen = P.gen + 1;
     memset(&P, 0, sizeof P);
     P.open = 1; P.menu = 1; P.gen = gen;
-    P.act[P.n++] = A_REPLY; P.act[P.n++] = A_PROFILE; P.act[P.n++] = A_MENTION; P.act[P.n++] = A_NEWEST; P.act[P.n++] = A_CLOSE;
+    P.act[P.n++] = A_REPLY; P.act[P.n++] = A_PROFILE; P.act[P.n++] = A_MENTION; P.act[P.n++] = A_NEWEST;
+    if (g_msg_sel >= 0 && g_msg_sel < g_msg_count && g_msgs[g_msg_sel].nfile) P.act[P.n++] = A_SAVE; P.act[P.n++] = A_CLOSE;
 }
 static void dim_screen(SDL_Renderer *r) {
     SDL_SetRenderDrawBlendMode(r, SDL_BLENDMODE_BLEND);

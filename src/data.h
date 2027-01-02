@@ -40,7 +40,8 @@ static void guilds_done(Job *j) {
 typedef struct { Load load; Channel *ch; int n; } List;
 static List g_lists[MAX_GUILDS + 1]; /* 0 = DMs */
 
-static int by_pos(const void *a, const void *b) { const Channel *x = a, *y = b; return x->pos - y->pos; }
+/* voice channels sit under the text channels, as in Discord */
+static int by_pos(const void *a, const void *b) { const Channel *x = a, *y = b; return x->voice != y->voice ? x->voice - y->voice : x->pos - y->pos; }
 static int by_recent(const void *a, const void *b) { const Channel *x = a, *y = b; return (x->last < y->last) - (x->last > y->last); }
 
 static void tidy_name(char *s); /* drops what the font cannot draw */
@@ -70,7 +71,8 @@ static int build_list(const J *a, int slot, Channel *out) {
         parse_channel(&c, o);
         if (slot && type != 4) name_add(c.id, c.name, guild, 0);
         if (slot && type == 4) { if (nc < 100) { c.category = 1; cats[nc++] = c; } continue; }
-        if (slot && type != 0 && type != 5) continue;
+        if (slot && type != 0 && type != 5 && type != 2) continue;
+        c.voice = type == 2;
         COPY(parent[n], j_s(o, "parent_id"));
         raw[n++] = c;
     }
@@ -203,6 +205,11 @@ static void parse_message(Msg *m, const J *o) {
     add_text(m->text, sizeof m->text, j_s(o, "content"), men);
     J *att = j_get(o, "attachments");
     for (J *f = att ? att->child : NULL; f; f = f->next) {
+        const char *link = j_s(f, "url");
+        if (m->nfile < MAX_FILES && *link && strlen(link) < sizeof m->file[0].url) {
+            Att *a = &m->file[m->nfile++];
+            COPY(a->name, j_s(f, "filename")); COPY(a->url, link);
+        }
         if (!strncmp(j_s(f, "content_type"), "image/", 6) && add_pic(m, f)) continue;
         add_text(m->text, sizeof m->text, m->text[0] ? "\n[file] " : "[file] ", NULL);
         add_text(m->text, sizeof m->text, j_s(f, "filename"), NULL);
