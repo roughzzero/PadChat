@@ -11,7 +11,10 @@ jobs:
       - name: Install tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang-18 lld-18 llvm-18 libclang-rt-18-dev pkg-config
+          sudo apt-get install -y clang-18 lld-18 llvm-18 libclang-rt-18-dev pkg-config cmake ninja-build
+          python3 -m venv /tmp/mkpfs
+          /tmp/mkpfs/bin/pip install mkpfs
+          echo /tmp/mkpfs/bin >> "$GITHUB_PATH"
       - name: Install PS5 SDK with libraries
         run: |
           wget -q https://github.com/ps5-payload-dev/pacbrew-repo/releases/download/v0.41.1/ps5-payload-dev.tar.gz
@@ -23,11 +26,29 @@ jobs:
           git clone --depth 1 https://github.com/ps5-payload-dev/sdk /tmp/sdk-src
       - name: Build boilerplate tools
         run: make -C /tmp/boilerplate PS5_PAYLOAD_SDK=/opt/ps5-payload-sdk USE_CCACHE=0
+      - name: Build Discord call encryption
+        env:
+          PS5_PAYLOAD_SDK: /opt/ps5-payload-sdk
+          WORK: /tmp/work
+        run: |
+          mkdir -p "$WORK"
+          git init -q "$WORK/dcord"
+          git -C "$WORK/dcord" fetch -q --depth 1 https://github.com/abhi245y/dcord 72ea007a177cbc043517914942c10a87d7731351
+          git -C "$WORK/dcord" checkout -q FETCH_HEAD
+          bash "$WORK/dcord/tools/dave/build.sh" "$PS5_PAYLOAD_SDK" "$WORK/dave" ps5
+          D="$WORK/dave/install/ps5"
+          mkdir -p "$D/licenses"
+          cp "$WORK/dave/src/libdave/LICENSE" "$D/licenses/libdave-LICENSE"
+          cp "$WORK/dave/src/mlspp/LICENSE" "$D/licenses/mlspp-LICENSE"
+          cp "$WORK/dave/src/json/LICENSE.MIT" "$D/licenses/nlohmann-json-LICENSE"
       - name: Build
         env:
           PS5_PAYLOAD_SDK: /opt/ps5-payload-sdk
           BOILERPLATE_DIR: /tmp/boilerplate
           SDK_SRC: /tmp/sdk-src
+          DAVE_DIR: /tmp/work/dave/install/ps5
+          VERSION: 1.4.0
+          UPDATE_PRERELEASE: 1
         run: bash build.sh
       - uses: actions/upload-artifact@v4
         with:
